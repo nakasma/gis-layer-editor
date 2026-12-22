@@ -1,0 +1,3023 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebGIS Layer Editor — QGIS風 地図データ閲覧・属性編集・形式変換</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://unpkg.com/shpjs@4.0.4/dist/shp.min.js"></script>
+<style>
+  :root {
+    --bg-app: #f0f2f5;
+    --bg-panel: #ffffff;
+    --bg-header: #e8ecf1;
+    --bg-toolbar: #f7f8fa;
+    --bg-hover: #e6f0fa;
+    --bg-selected: #cfe4fc;
+    --border: #cfd6df;
+    --border-light: #e3e7ed;
+    --text-main: #1f2937;
+    --text-muted: #64748b;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --danger: #dc2626;
+    --success: #16a34a;
+    --warning: #d97706;
+    --edit-bg: #fffbeb;
+    --edit-border: #f59e0b;
+    --shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+    --font-sans: "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Meiryo", sans-serif;
+    --font-mono: "Consolas", "SFMono-Regular", "Menlo", monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; width: 100%; overflow: hidden; font-family: var(--font-sans); font-size: 13px; color: var(--text-main); background: var(--bg-app); user-select: none; }
+
+  /* App Grid Layout */
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  /* Menu Bar */
+  #menubar {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    background: #2c3545;
+    color: #f1f5f9;
+    padding: 0 8px;
+    gap: 2px;
+    font-size: 12px;
+    z-index: 1200;
+  }
+  .app-brand {
+    font-weight: 700;
+    color: #60a5fa;
+    margin-right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    letter-spacing: 0.3px;
+  }
+  .menu-item {
+    position: relative;
+    padding: 4px 10px;
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .menu-item:hover { background: rgba(255,255,255,0.12); }
+  .menu-dropdown {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    min-width: 210px;
+    background: var(--bg-panel);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    box-shadow: var(--shadow);
+    padding: 4px 0;
+    z-index: 2000;
+  }
+  .menu-item:hover .menu-dropdown, .menu-item.open .menu-dropdown { display: block; }
+  .menu-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .menu-action:hover { background: var(--bg-hover); color: var(--accent); }
+  .menu-action .shortcut { font-size: 11px; color: var(--text-muted); margin-left: 16px; }
+  .menu-sep { height: 1px; background: var(--border-light); margin: 4px 0; }
+
+  /* Toolbar */
+  #toolbar {
+    display: flex;
+    align-items: center;
+    height: 38px;
+    background: var(--bg-toolbar);
+    border-bottom: 1px solid var(--border);
+    padding: 0 8px;
+    gap: 4px;
+    flex-shrink: 0;
+    overflow-x: auto;
+  }
+  .tb-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-right: 6px;
+    margin-right: 4px;
+    border-right: 1px solid var(--border);
+  }
+  .tb-group:last-child { border-right: none; }
+  .tb-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-main);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tb-btn:hover { background: var(--bg-hover); border-color: #bfd7f5; }
+  .tb-btn.active { background: var(--bg-selected); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .tb-btn.edit-active { background: var(--edit-bg); border-color: var(--edit-border); color: #b45309; font-weight: 600; }
+  .tb-btn:disabled { opacity: 0.45; pointer-events: none; }
+  .tb-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .tb-select {
+    height: 26px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 6px;
+    font-size: 12px;
+    background: #fff;
+    color: var(--text-main);
+  }
+
+  /* Main Workspace */
+  #workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    position: relative;
+  }
+
+  /* Left Sidebar */
+  #sidebar-left {
+    width: 285px;
+    min-width: 220px;
+    max-width: 450px;
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    z-index: 500;
+  }
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--bg-header);
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 12px;
+    color: #334155;
+    flex-shrink: 0;
+  }
+  .panel-header-actions { display: flex; align-items: center; gap: 3px; }
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    background: transparent;
+    border-radius: 3px;
+    cursor: pointer;
+    color: #475569;
+  }
+  .icon-btn:hover { background: rgba(0,0,0,0.08); color: var(--text-main); }
+  .icon-btn.danger:hover { background: #fee2e2; color: var(--danger); }
+
+  /* Layer Tree */
+  #layer-list-container {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+    min-height: 120px;
+  }
+  .layer-empty {
+    text-align: center;
+    padding: 24px 12px;
+    color: var(--text-muted);
+    border: 2px dashed var(--border);
+    border-radius: 6px;
+    margin: 6px;
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .layer-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    margin-bottom: 3px;
+    background: #fff;
+  }
+  .layer-item:hover { background: #f8fafc; border-color: var(--border-light); }
+  .layer-item.active { background: var(--bg-selected); border-color: #93c5fd; }
+  .layer-swatch {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1.5px solid rgba(0,0,0,0.35);
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .layer-swatch.point { border-radius: 50%; }
+  .layer-swatch.line { height: 4px; border-radius: 2px; border: none; }
+  .layer-info { flex: 1; min-width: 0; }
+  .layer-name {
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 12.5px;
+  }
+  .layer-meta {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .layer-badge {
+    display: inline-block;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: #e2e8f0;
+    color: #475569;
+    font-size: 10px;
+    font-weight: 600;
+  }
+  .layer-badge.edited { background: #fef3c7; color: #b45309; }
+  .layer-actions {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    opacity: 0.25;
+    transition: opacity 0.12s;
+  }
+  .layer-item:hover .layer-actions, .layer-item.active .layer-actions { opacity: 1; }
+
+  /* Basemap Panel */
+  #basemap-section {
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 44%;
+  }
+  #basemap-list {
+    overflow-y: auto;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .basemap-option {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 12px;
+  }
+  .basemap-option:hover { background: var(--bg-hover); }
+  .basemap-option input { cursor: pointer; }
+  .basemap-opacity-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border-light);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: #fafbfc;
+  }
+  .basemap-opacity-row input[type="range"] { flex: 1; }
+
+  /* Center Column (Map + Bottom Attribute Table) */
+  #center-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+  }
+  #map-wrapper {
+    flex: 1;
+    position: relative;
+    min-height: 150px;
+  }
+  #map {
+    width: 100%;
+    height: 100%;
+    background: #e5e9f0;
+  }
+  #map.cursor-identify { cursor: help !important; }
+  #map.cursor-measure { cursor: crosshair !important; }
+  #map.cursor-select { cursor: pointer !important; }
+
+  /* Drag & Drop Overlay */
+  #drop-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(37, 99, 235, 0.18);
+    backdrop-filter: blur(2px);
+    z-index: 9999;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  #drop-overlay.visible { display: flex; }
+  .drop-box {
+    background: #fff;
+    border: 3px dashed var(--accent);
+    border-radius: 12px;
+    padding: 36px 52px;
+    text-align: center;
+    box-shadow: var(--shadow);
+  }
+  .drop-box h2 { color: var(--accent); font-size: 18px; margin-bottom: 8px; }
+  .drop-box p { color: var(--text-muted); font-size: 13px; }
+
+  /* Measure floating badge */
+  #measure-banner {
+    display: none;
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 900;
+    background: rgba(15, 23, 42, 0.88);
+    color: #fff;
+    padding: 6px 14px;
+    border-radius: 20px;
+    font-size: 12.5px;
+    box-shadow: var(--shadow);
+    align-items: center;
+    gap: 10px;
+  }
+  #measure-banner.visible { display: flex; }
+  #measure-banner button {
+    background: rgba(255,255,255,0.2);
+    border: none;
+    color: #fff;
+    padding: 2px 8px;
+    border-radius: 10px;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  #measure-banner button:hover { background: rgba(255,255,255,0.35); }
+
+  /* Bottom Attribute Table Dock */
+  #attr-dock {
+    display: none;
+    flex-direction: column;
+    height: 290px;
+    min-height: 150px;
+    max-height: 70vh;
+    background: var(--bg-panel);
+    border-top: 2px solid var(--border);
+    z-index: 600;
+    flex-shrink: 0;
+  }
+  #attr-dock.open { display: flex; }
+  #attr-resizer {
+    height: 5px;
+    cursor: ns-resize;
+    background: transparent;
+    margin-top: -3px;
+  }
+  #attr-resizer:hover { background: var(--accent); opacity: 0.5; }
+  .attr-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    background: var(--bg-toolbar);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .attr-search {
+    height: 25px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 8px;
+    font-size: 12px;
+    width: 190px;
+    user-select: text;
+  }
+  .attr-table-wrap {
+    flex: 1;
+    overflow: auto;
+    user-select: text;
+  }
+  table.attr-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.attr-table thead th {
+    position: sticky;
+    top: 0;
+    background: #eef2f6;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border-light);
+    padding: 5px 8px;
+    text-align: left;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    z-index: 2;
+  }
+  table.attr-table thead th:hover { background: #e2e8f0; }
+  table.attr-table tbody td {
+    border-bottom: 1px solid var(--border-light);
+    border-right: 1px solid var(--border-light);
+    padding: 3px 8px;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  table.attr-table tbody tr { cursor: pointer; }
+  table.attr-table tbody tr:hover { background: #f8fafc; }
+  table.attr-table tbody tr.selected { background: var(--bg-selected); }
+  table.attr-table td.fid-col {
+    background: #f8fafc;
+    color: var(--text-muted);
+    text-align: right;
+    width: 46px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  table.attr-table td.editable {
+    background: var(--edit-bg);
+    padding: 0;
+  }
+  table.attr-table td.editable input {
+    width: 100%;
+    height: 24px;
+    border: none;
+    background: transparent;
+    padding: 0 7px;
+    font-size: 12px;
+    font-family: inherit;
+    color: var(--text-main);
+    outline: none;
+  }
+  table.attr-table td.editable input:focus {
+    background: #fff;
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+
+  /* Right Sidebar (Identify Panel) */
+  #sidebar-right {
+    display: none;
+    width: 300px;
+    min-width: 240px;
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border);
+    flex-direction: column;
+    flex-shrink: 0;
+    z-index: 500;
+  }
+  #sidebar-right.open { display: flex; }
+  #identify-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+    user-select: text;
+  }
+  .identify-card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+  .identify-card-head {
+    background: #f1f5f9;
+    padding: 6px 10px;
+    font-weight: 600;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid var(--border-light);
+  }
+  .identify-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .identify-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border-light);
+    vertical-align: middle;
+  }
+  .identify-table td:first-child {
+    width: 40%;
+    font-weight: 500;
+    color: #475569;
+    background: #fafbfc;
+    word-break: break-all;
+  }
+  .identify-table input {
+    width: 100%;
+    border: 1px solid #f59e0b;
+    background: var(--edit-bg);
+    border-radius: 3px;
+    padding: 2px 5px;
+    font-size: 12px;
+  }
+
+  /* Status Bar */
+  #statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 24px;
+    background: #e8ecf1;
+    border-top: 1px solid var(--border);
+    padding: 0 10px;
+    font-size: 11.5px;
+    color: #334155;
+    flex-shrink: 0;
+    gap: 12px;
+  }
+  .status-group { display: flex; align-items: center; gap: 14px; }
+  .status-mono { font-family: var(--font-mono); font-size: 11px; }
+
+  /* Modals */
+  .modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    z-index: 3000;
+    align-items: center;
+    justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: #fff;
+    border-radius: 8px;
+    width: 440px;
+    max-width: 94vw;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.22);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: var(--bg-header);
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .modal-body {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 75vh;
+    overflow-y: auto;
+  }
+  .modal-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 10px 16px;
+    background: #f8fafc;
+    border-top: 1px solid var(--border-light);
+  }
+  .form-row { display: flex; flex-direction: column; gap: 4px; }
+  .form-row label { font-size: 12px; font-weight: 600; color: #334155; }
+  .form-row input[type="text"],
+  .form-row input[type="number"],
+  .form-row select {
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 8px;
+    font-size: 13px;
+    user-select: text;
+  }
+  .form-inline { display: flex; align-items: center; gap: 10px; }
+  .btn {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text-main);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn:hover { background: #f1f5f9; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+  /* Toast Notification */
+  #toast-container {
+    position: fixed;
+    bottom: 34px;
+    right: 16px;
+    z-index: 4000;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .toast {
+    background: #1e293b;
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    box-shadow: var(--shadow);
+    animation: fadeIn 0.18s ease-out;
+    max-width: 360px;
+  }
+  .toast.success { border-left: 4px solid #22c55e; }
+  .toast.error { border-left: 4px solid #ef4444; }
+  .toast.info { border-left: 4px solid #3b82f6; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* Leaflet label tooltip */
+  .gis-label {
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(0, 0, 0, 0.25);
+    border-radius: 3px;
+    padding: 1px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #111827;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- Hidden File Input -->
+  <input type="file" id="file-input" multiple accept=".geojson,.json,.kml,.kmz,.zip,.shp,.dbf,.prj,.cpg,.shx" style="display:none">
+
+  <!-- Menu Bar -->
+  <div id="menubar">
+    <div class="app-brand">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+        <polyline points="2 17 12 22 22 17"></polyline>
+        <polyline points="2 12 12 17 22 12"></polyline>
+      </svg>
+      WebGIS Editor
+    </div>
+
+    <div class="menu-item">
+      ファイル(F)
+      <div class="menu-dropdown">
+        <div class="menu-action" onclick="triggerFileOpen()">ベクタレイヤを追加... <span class="shortcut">Ctrl+O</span></div>
+        <div class="menu-action" onclick="openExportModal()">レイヤを変換・エクスポート... <span class="shortcut">Ctrl+E</span></div>
+        <div class="menu-sep"></div>
+        <div class="menu-action" onclick="loadSampleData()">サンプルデータを読み込む</div>
+        <div class="menu-sep"></div>
+        <div class="menu-action" onclick="clearAllLayers()">すべてのレイヤを削除</div>
+      </div>
+    </div>
+
+    <div class="menu-item">
+      レイヤ(L)
+      <div class="menu-dropdown">
+        <div class="menu-action" onclick="openAttributeTable()">属性テーブルを開く <span class="shortcut">F6</span></div>
+        <div class="menu-action" onclick="toggleEditMode()">編集モード切替</div>
+        <div class="menu-action" onclick="openStyleModal()">レイヤスタイル設定...</div>
+        <div class="menu-sep"></div>
+        <div class="menu-action" onclick="zoomToActiveLayer()">選択レイヤにズーム</div>
+        <div class="menu-action" onclick="zoomToAllLayers()">すべてのレイヤにズーム</div>
+        <div class="menu-sep"></div>
+        <div class="menu-action" onclick="removeActiveLayer()">選択レイヤを削除</div>
+      </div>
+    </div>
+
+    <div class="menu-item">
+      表示(V)
+      <div class="menu-dropdown">
+        <div class="menu-action" onclick="toggleRightPanel()">地物情報パネルの表示切替</div>
+        <div class="menu-action" onclick="toggleAttrDock()">属性テーブルの表示切替</div>
+        <div class="menu-sep"></div>
+        <div class="menu-action" onclick="setTool('pan')">パン移動 (手)</div>
+        <div class="menu-action" onclick="setTool('identify')">地物情報表示 (Identify)</div>
+        <div class="menu-action" onclick="setTool('select')">地物を選択</div>
+        <div class="menu-action" onclick="setTool('measure-dist')">距離を計測</div>
+        <div class="menu-action" onclick="setTool('measure-area')">面積を計測</div>
+      </div>
+    </div>
+
+    <div class="menu-item">
+      ヘルプ(H)
+      <div class="menu-dropdown">
+        <div class="menu-action" onclick="openHelpModal()">操作ガイド・対応形式</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toolbar -->
+  <div id="toolbar">
+    <div class="tb-group">
+      <button class="tb-btn" onclick="triggerFileOpen()" title="SHP / KML / KMZ / GeoJSON を読み込む (複数同時選択・D&D対応)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        レイヤ追加
+      </button>
+      <button class="tb-btn" id="btn-export" onclick="openExportModal()" title="選択中のレイヤを別の拡張子へ変換して保存">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        変換・出力
+      </button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn active" id="tool-pan" onclick="setTool('pan')" title="地図の移動 (パン)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>
+        移動
+      </button>
+      <button class="tb-btn" id="tool-identify" onclick="setTool('identify')" title="地物情報表示 (クリックした地物の属性を表示・編集)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        地物情報
+      </button>
+      <button class="tb-btn" id="tool-select" onclick="setTool('select')" title="地物を選択 (Ctrl+クリックで複数選択)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>
+        選択
+      </button>
+      <button class="tb-btn" onclick="clearSelection()" title="選択を解除">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>
+      </button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn" onclick="zoomToAllLayers()" title="全体表示 (全レイヤにズーム)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/><line x1="11" y1="8" x2="11" y2="14"/></svg>
+        全体表示
+      </button>
+      <button class="tb-btn" onclick="zoomToActiveLayer()" title="選択中のレイヤにズーム">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        レイヤへズーム
+      </button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn" id="btn-attr-table" onclick="toggleAttrDock()" title="属性テーブルを開く (F6)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+        属性テーブル
+      </button>
+      <button class="tb-btn" id="btn-edit-mode" onclick="toggleEditMode()" title="属性の編集モード切替">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+        編集モード
+      </button>
+      <button class="tb-btn" onclick="openStyleModal()" title="レイヤのスタイル・ラベル設定">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+        スタイル
+      </button>
+    </div>
+
+    <div class="tb-group">
+      <button class="tb-btn" id="tool-measure-dist" onclick="setTool('measure-dist')" title="距離を計測">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/></svg>
+        距離
+      </button>
+      <button class="tb-btn" id="tool-measure-area" onclick="setTool('measure-area')" title="面積を計測">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 11 12 2 21 11 17 21 7 21 3 11"/></svg>
+        面積
+      </button>
+    </div>
+
+    <div class="tb-group" style="margin-left:auto;">
+      <label for="dbf-encoding" style="font-size:11.5px;color:var(--text-muted);">SHP文字コード:</label>
+      <select id="dbf-encoding" class="tb-select" title="Shapefile(.dbf)読み込み時の文字コード">
+        <option value="auto">自動判定</option>
+        <option value="shift_jis">Shift_JIS (CP932)</option>
+        <option value="utf-8">UTF-8</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div id="workspace">
+    <!-- Left Sidebar -->
+    <div id="sidebar-left">
+      <div class="panel-header">
+        <span>レイヤ</span>
+        <div class="panel-header-actions">
+          <button class="icon-btn" onclick="triggerFileOpen()" title="ファイルを追加">+</button>
+          <button class="icon-btn" onclick="moveActiveLayer(-1)" title="上へ移動">↑</button>
+          <button class="icon-btn" onclick="moveActiveLayer(1)" title="下へ移動">↓</button>
+          <button class="icon-btn danger" onclick="removeActiveLayer()" title="選択レイヤを削除">×</button>
+        </div>
+      </div>
+
+      <div id="layer-list-container">
+        <div class="layer-empty" id="layer-empty-hint">
+          <strong>レイヤがありません</strong><br>
+          SHP (.zip / .shp+.dbf) / KML / KMZ / GeoJSON を<br>
+          ここにドラッグ＆ドロップ、または「レイヤ追加」から読み込めます。<br><br>
+          <button class="btn" style="height:26px;font-size:11.5px;" onclick="loadSampleData()">サンプルデータを試す</button>
+        </div>
+        <div id="layer-list"></div>
+      </div>
+
+      <!-- Basemap Switcher -->
+      <div id="basemap-section">
+        <div class="panel-header">
+          <span>背景図 (タイルレイヤ)</span>
+        </div>
+        <div id="basemap-list"></div>
+        <div class="basemap-opacity-row">
+          <span>透過度</span>
+          <input type="range" id="basemap-opacity" min="0" max="1" step="0.05" value="1" oninput="updateBasemapOpacity(this.value)">
+          <span id="basemap-opacity-val">100%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center Column -->
+    <div id="center-col">
+      <div id="map-wrapper">
+        <div id="map"></div>
+        <div id="measure-banner">
+          <span id="measure-text">クリックして計測点を追加</span>
+          <button onclick="resetMeasure()">クリア</button>
+          <button onclick="setTool('pan')">終了</button>
+        </div>
+      </div>
+
+      <!-- Bottom Attribute Table Dock -->
+      <div id="attr-dock">
+        <div id="attr-resizer" title="ドラッグして高さを調整"></div>
+        <div class="panel-header">
+          <span id="attr-dock-title">属性テーブル</span>
+          <div class="panel-header-actions">
+            <button class="icon-btn" onclick="closeAttrDock()" title="閉じる">×</button>
+          </div>
+        </div>
+        <div class="attr-toolbar">
+          <button class="tb-btn" id="attr-edit-btn" onclick="toggleEditMode()" title="編集モード切替">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            編集
+          </button>
+          <button class="tb-btn" id="attr-add-field-btn" onclick="openAddFieldModal()" title="新しいフィールド(列)を追加">
+            + 列追加
+          </button>
+          <button class="tb-btn" id="attr-del-field-btn" onclick="openDeleteFieldModal()" title="フィールド(列)を削除">
+            − 列削除
+          </button>
+          <button class="tb-btn" id="attr-del-feat-btn" onclick="deleteSelectedFeatures()" title="選択中の地物(行)を削除" style="color:var(--danger);">
+            行削除
+          </button>
+          <button class="tb-btn" onclick="zoomToSelectedFeatures()" title="選択中の地物にズーム">
+            選択へズーム
+          </button>
+          <button class="tb-btn" id="attr-undo-btn" onclick="undoLayerEdit()" title="直前の属性変更を元に戻す">
+            元に戻す
+          </button>
+          <div style="flex:1"></div>
+          <input type="text" class="attr-search" id="attr-search-input" placeholder="属性を検索..." oninput="renderAttributeTable()">
+          <span id="attr-count-label" style="font-size:11.5px;color:var(--text-muted);"></span>
+        </div>
+        <div class="attr-table-wrap">
+          <table class="attr-table" id="attr-table">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Sidebar (Identify Results) -->
+    <div id="sidebar-right">
+      <div class="panel-header">
+        <span>地物情報表示 (Identify)</span>
+        <div class="panel-header-actions">
+          <button class="icon-btn" onclick="toggleRightPanel(false)" title="閉じる">×</button>
+        </div>
+      </div>
+      <div id="identify-body">
+        <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:24px 8px;">
+          「地物情報」ツールでマップ上の地物をクリックすると属性が表示されます。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status Bar -->
+  <div id="statusbar">
+    <div class="status-group">
+      <span id="status-msg">準備完了 — ファイルをドラッグ＆ドロップして開始</span>
+    </div>
+    <div class="status-group">
+      <span class="status-mono" id="status-coords">緯度: 35.011636, 経度: 135.768029</span>
+      <span class="status-mono" id="status-zoom">ズーム: 15</span>
+      <span class="status-mono">CRS: EPSG:4326 (WGS 84)</span>
+    </div>
+  </div>
+</div>
+
+<!-- Drag & Drop Overlay -->
+<div id="drop-overlay">
+  <div class="drop-box">
+    <h2>GISファイルをドロップして読み込み</h2>
+    <p>対応形式: GeoJSON (.geojson, .json) / KML (.kml) / KMZ (.kmz) / Shapefile (.zip または .shp + .dbf + .prj + .cpg)</p>
+  </div>
+</div>
+
+<!-- Export / Convert Modal -->
+<div class="modal-backdrop" id="modal-export">
+  <div class="modal">
+    <div class="modal-head">
+      <span>レイヤの変換・エクスポート</span>
+      <button class="icon-btn" onclick="closeModal('modal-export')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label>対象レイヤ</label>
+        <select id="export-layer-select"></select>
+      </div>
+      <div class="form-row">
+        <label>出力形式 (拡張子変換)</label>
+        <select id="export-format-select" onchange="onExportFormatChange()">
+          <option value="geojson">GeoJSON (.geojson)</option>
+          <option value="kml">KML (.kml)</option>
+          <option value="kmz">KMZ (.kmz — 圧縮KML)</option>
+          <option value="shp">ESRI Shapefile (.zip — .shp/.shx/.dbf/.prj/.cpg)</option>
+          <option value="csv">CSV (.csv — 属性テーブル＋座標/WKT)</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>ファイル名 (拡張子なし)</label>
+        <input type="text" id="export-filename" placeholder="exported_layer">
+      </div>
+      <div class="form-row" id="export-kml-name-row" style="display:none;">
+        <label>KMLの地物名 (&lt;name&gt;) に使用するフィールド</label>
+        <select id="export-kml-name-field"></select>
+      </div>
+      <div class="form-row">
+        <label class="form-inline" style="font-weight:400;cursor:pointer;">
+          <input type="checkbox" id="export-selected-only">
+          選択中の地物のみをエクスポート
+        </label>
+      </div>
+      <div id="export-format-note" style="font-size:11.5px;color:var(--text-muted);background:#f8fafc;padding:8px 10px;border-radius:4px;border:1px solid var(--border-light);">
+        UTF-8 (WGS 84 / EPSG:4326) で出力されます。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modal-export')">キャンセル</button>
+      <button class="btn btn-primary" onclick="executeExport()">変換してダウンロード</button>
+    </div>
+  </div>
+</div>
+
+<!-- Add Field Modal -->
+<div class="modal-backdrop" id="modal-add-field">
+  <div class="modal" style="width:380px;">
+    <div class="modal-head">
+      <span>新規フィールド (列) の追加</span>
+      <button class="icon-btn" onclick="closeModal('modal-add-field')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label>フィールド名</label>
+        <input type="text" id="new-field-name" placeholder="例: 備考, category, area_m2">
+      </div>
+      <div class="form-row">
+        <label>データ型</label>
+        <select id="new-field-type">
+          <option value="string">文字列 (String)</option>
+          <option value="integer">整数 (Integer)</option>
+          <option value="number">小数 (Float)</option>
+        </select>
+      </div>
+      <div class="form-row">
+        <label>初期値 (任意)</label>
+        <input type="text" id="new-field-default" placeholder="空欄可">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modal-add-field')">キャンセル</button>
+      <button class="btn btn-primary" onclick="confirmAddField()">追加</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete Field Modal -->
+<div class="modal-backdrop" id="modal-del-field">
+  <div class="modal" style="width:360px;">
+    <div class="modal-head">
+      <span>フィールド (列) の削除</span>
+      <button class="icon-btn" onclick="closeModal('modal-del-field')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label>削除するフィールド</label>
+        <select id="del-field-select"></select>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modal-del-field')">キャンセル</button>
+      <button class="btn btn-danger" onclick="confirmDeleteField()">削除</button>
+    </div>
+  </div>
+</div>
+
+<!-- Style Modal -->
+<div class="modal-backdrop" id="modal-style">
+  <div class="modal" style="width:400px;">
+    <div class="modal-head">
+      <span>レイヤスタイル設定</span>
+      <button class="icon-btn" onclick="closeModal('modal-style')">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <label>塗りつぶし色 / ポイント色</label>
+        <input type="color" id="style-fill-color" style="width:100%;height:34px;cursor:pointer;">
+      </div>
+      <div class="form-row">
+        <label>枠線 / ライン色</label>
+        <input type="color" id="style-stroke-color" style="width:100%;height:34px;cursor:pointer;">
+      </div>
+      <div class="form-row">
+        <label>塗りつぶし透過度 (<span id="style-opacity-val">0.35</span>)</label>
+        <input type="range" id="style-fill-opacity" min="0" max="1" step="0.05" oninput="document.getElementById('style-opacity-val').textContent=this.value">
+      </div>
+      <div class="form-row">
+        <label>線幅 (px)</label>
+        <input type="number" id="style-weight" min="1" max="12" value="2">
+      </div>
+      <div class="form-row">
+        <label>ポイント半径 (px)</label>
+        <input type="number" id="style-radius" min="3" max="20" value="6">
+      </div>
+      <div class="form-row">
+        <label>ラベル表示フィールド</label>
+        <select id="style-label-field"></select>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal('modal-style')">キャンセル</button>
+      <button class="btn btn-primary" onclick="applyLayerStyle()">適用</button>
+    </div>
+  </div>
+</div>
+
+<!-- Help Modal -->
+<div class="modal-backdrop" id="modal-help">
+  <div class="modal" style="width:500px;">
+    <div class="modal-head">
+      <span>WebGIS Editor 操作ガイド</span>
+      <button class="icon-btn" onclick="closeModal('modal-help')">×</button>
+    </div>
+    <div class="modal-body" style="font-size:12.5px;line-height:1.65;">
+      <div><strong>1. ファイルの読み込み</strong><br>
+      画面へドラッグ＆ドロップ、または「レイヤ追加」から読み込みます。<br>
+      ・<b>GeoJSON</b> (.geojson, .json)<br>
+      ・<b>KML / KMZ</b> (.kml, .kmz)<br>
+      ・<b>Shapefile</b> (.zip 形式、または .shp と .dbf / .prj / .cpg を同時に複数選択してドロップ)<br>
+      ※日本語のShapefileが文字化けする場合は、ツールバー右上の「SHP文字コード」を切り替えて再読み込みしてください。</div>
+
+      <div><strong>2. QGIS風の基本操作</strong><br>
+      ・<b>移動 (パン)</b>: 地図ドラッグ、ホイールでズーム、Shift+ドラッグで矩形ズーム<br>
+      ・<b>地物情報 (Identify)</b>: 地物をクリックして右パネルに属性表示（編集モード時は直接編集可）<br>
+      ・<b>選択</b>: 地物クリックで選択（Ctrl+クリックで複数選択）、属性テーブルと連動<br>
+      ・<b>属性テーブル (F6)</b>: 編集モードONでセルの直接編集、列の追加・削除、行削除、Undoが可能</div>
+
+      <div><strong>3. 背景図の切り替え</strong><br>
+      左下の背景図パネルから、国土地理院（標準・淡色・航空写真・白地図・色別標高図）やOpenStreetMapをワンクリックで切り替え・透過度調整できます。</div>
+
+      <div><strong>4. 拡張子の変換・エクスポート</strong><br>
+      ツールバーの「変換・出力」またはレイヤのメニューから、GeoJSON / KML / KMZ / Shapefile (.zip) / CSV へ変換して保存できます。</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-primary" onclick="closeModal('modal-help')">閉じる</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast-container"></div>
+
+<script>
+/* =========================================================================
+   1. APPLICATION STATE & BASEMAPS
+   ========================================================================= */
+const BASEMAPS = [
+  {
+    id: 'gsi-std',
+    name: '国土地理院 標準地図',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+    maxZoom: 18
+  },
+  {
+    id: 'gsi-pale',
+    name: '国土地理院 淡色地図',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+    maxZoom: 18
+  },
+  {
+    id: 'gsi-photo',
+    name: '国土地理院 航空写真',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+    maxZoom: 18
+  },
+  {
+    id: 'gsi-blank',
+    name: '国土地理院 白地図',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/blank/{z}/{x}/{y}.png',
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+    maxZoom: 14
+  },
+  {
+    id: 'gsi-relief',
+    name: '国土地理院 色別標高図',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/relief/{z}/{x}/{y}.png',
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>',
+    maxZoom: 15
+  },
+  {
+    id: 'osm',
+    name: 'OpenStreetMap 標準',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
+    maxZoom: 19
+  },
+  {
+    id: 'carto-light',
+    name: 'CartoDB Positron (ライト)',
+    url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 19
+  },
+  {
+    id: 'none',
+    name: '背景図なし (白紙)',
+    url: null,
+    attribution: ''
+  }
+];
+
+const COLOR_PALETTE = [
+  '#2563eb', '#dc2626', '#16a34a', '#d97706', '#9333ea',
+  '#0891b2', '#e11d48', '#4f46e5', '#059669', '#ea580c'
+];
+
+const state = {
+  map: null,
+  basemapLayer: null,
+  basemapId: 'gsi-std',
+  basemapOpacity: 1,
+  layers: [], // { id, name, sourceFormat, geojson, visible, style, leafletLayer, selectedIds: Set, undoStack: [], modified: false }
+  activeLayerId: null,
+  tool: 'pan', // 'pan' | 'identify' | 'select' | 'measure-dist' | 'measure-area'
+  editMode: false,
+  sortCol: null,
+  sortAsc: true,
+  colorIdx: 0,
+  lastIdentified: null, // { layerId, fid }
+  measurePoints: [],
+  measureLayerGroup: null
+};
+
+/* =========================================================================
+   2. MAP INITIALIZATION & BASEMAPS
+   ========================================================================= */
+function initApp() {
+  state.map = L.map('map', {
+    center: [35.011636, 135.768029], // 京都市役所
+    zoom: 15,
+    zoomControl: true
+  });
+
+  L.control.scale({ imperial: false, metric: true, position: 'bottomleft' }).addTo(state.map);
+  state.measureLayerGroup = L.layerGroup().addTo(state.map);
+
+  // Build basemap switcher UI
+  const bmList = document.getElementById('basemap-list');
+  BASEMAPS.forEach(bm => {
+    const label = document.createElement('label');
+    label.className = 'basemap-option';
+    label.innerHTML = `<input type="radio" name="basemap" value="${bm.id}" ${bm.id === state.basemapId ? 'checked' : ''}><span>${bm.name}</span>`;
+    label.querySelector('input').addEventListener('change', () => setBasemap(bm.id));
+    bmList.appendChild(label);
+  });
+  setBasemap(state.basemapId);
+
+  // Map events
+  state.map.on('mousemove', e => {
+    document.getElementById('status-coords').textContent =
+      `緯度: ${e.latlng.lat.toFixed(6)}, 経度: ${e.latlng.lng.toFixed(6)}`;
+  });
+  state.map.on('zoomend', () => {
+    document.getElementById('status-zoom').textContent = `ズーム: ${state.map.getZoom()}`;
+  });
+  state.map.on('click', onMapClick);
+
+  // File input & Drag-and-Drop
+  document.getElementById('file-input').addEventListener('change', e => {
+    if (e.target.files.length) handleFiles(Array.from(e.target.files));
+    e.target.value = '';
+  });
+  setupDragAndDrop();
+  setupAttrDockResizer();
+  setupKeyboardShortcuts();
+}
+
+function setBasemap(id) {
+  state.basemapId = id;
+  if (state.basemapLayer) {
+    state.map.removeLayer(state.basemapLayer);
+    state.basemapLayer = null;
+  }
+  const bm = BASEMAPS.find(b => b.id === id);
+  if (bm && bm.url) {
+    state.basemapLayer = L.tileLayer(bm.url, {
+      attribution: bm.attribution,
+      maxZoom: bm.maxZoom || 18,
+      opacity: state.basemapOpacity
+    }).addTo(state.map);
+    state.basemapLayer.bringToBack();
+  }
+  setStatus(`背景図を「${bm ? bm.name : id}」に切り替えました`);
+}
+
+function updateBasemapOpacity(val) {
+  state.basemapOpacity = parseFloat(val);
+  document.getElementById('basemap-opacity-val').textContent = Math.round(state.basemapOpacity * 100) + '%';
+  if (state.basemapLayer) state.basemapLayer.setOpacity(state.basemapOpacity);
+}
+
+/* =========================================================================
+   3. FILE INGESTION (GeoJSON, KML, KMZ, Shapefile ZIP & Multi-file)
+   ========================================================================= */
+function triggerFileOpen() {
+  document.getElementById('file-input').click();
+}
+
+function setupDragAndDrop() {
+  let dragCounter = 0;
+  const overlay = document.getElementById('drop-overlay');
+  window.addEventListener('dragenter', e => {
+    e.preventDefault();
+    dragCounter++;
+    overlay.classList.add('visible');
+  });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('dragleave', e => {
+    e.preventDefault();
+    dragCounter--;
+    if (dragCounter <= 0) {
+      dragCounter = 0;
+      overlay.classList.remove('visible');
+    }
+  });
+  window.addEventListener('drop', e => {
+    e.preventDefault();
+    dragCounter = 0;
+    overlay.classList.remove('visible');
+    if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      handleFiles(Array.from(e.dataTransfer.files));
+    }
+  });
+}
+
+async function handleFiles(files) {
+  // Group loose shapefile components (.shp, .dbf, .prj, .cpg, .shx) by basename
+  const shpGroups = new Map();
+  const otherFiles = [];
+
+  for (const file of files) {
+    const ext = getExt(file.name);
+    if (['shp', 'dbf', 'prj', 'cpg', 'shx'].includes(ext)) {
+      const base = stripExt(file.name);
+      if (!shpGroups.has(base)) shpGroups.set(base, {});
+      shpGroups.get(base)[ext] = file;
+    } else {
+      otherFiles.push(file);
+    }
+  }
+
+  // Process grouped loose shapefiles
+  for (const [base, group] of shpGroups.entries()) {
+    if (!group.shp) {
+      showToast(`"${base}" に .shp ファイルが含まれていません`, 'error');
+      continue;
+    }
+    try {
+      const shpBuf = await group.shp.arrayBuffer();
+      const dbfBuf = group.dbf ? await group.dbf.arrayBuffer() : null;
+      const prjStr = group.prj ? await group.prj.text() : null;
+      const cpgStr = group.cpg ? (await group.cpg.text()).trim() : null;
+      const geojson = parseShapefileBuffers(shpBuf, dbfBuf, prjStr, cpgStr);
+      addVectorLayer(base, geojson, 'SHP');
+      showToast(`Shapefile "${base}" を読み込みました (${geojson.features.length}件)`, 'success');
+    } catch (err) {
+      console.error(err);
+      showToast(`Shapefile "${base}" の読み込みに失敗: ${err.message}`, 'error');
+    }
+  }
+
+  // Process individual files
+  for (const file of otherFiles) {
+    const ext = getExt(file.name);
+    const base = stripExt(file.name);
+    try {
+      if (ext === 'geojson' || ext === 'json') {
+        const text = await file.text();
+        const json = JSON.parse(text);
+        const fc = normalizeGeoJSON(json);
+        addVectorLayer(base, fc, 'GeoJSON');
+        showToast(`GeoJSON "${file.name}" を読み込みました (${fc.features.length}件)`, 'success');
+      } else if (ext === 'kml') {
+        const text = await file.text();
+        const fc = parseKML(text);
+        addVectorLayer(base, fc, 'KML');
+        showToast(`KML "${file.name}" を読み込みました (${fc.features.length}件)`, 'success');
+      } else if (ext === 'kmz') {
+        const buf = await file.arrayBuffer();
+        const zip = await JSZip.loadAsync(buf);
+        const kmlEntry = Object.values(zip.files).find(f => !f.dir && f.name.toLowerCase().endsWith('.kml'));
+        if (!kmlEntry) throw new Error('KMZ内に .kml ファイルが見つかりません');
+        const kmlText = await kmlEntry.async('text');
+        const fc = parseKML(kmlText);
+        addVectorLayer(base, fc, 'KMZ');
+        showToast(`KMZ "${file.name}" を読み込みました (${fc.features.length}件)`, 'success');
+      } else if (ext === 'zip') {
+        await loadShapefileZip(file);
+      } else {
+        showToast(`未対応のファイル形式です: ${file.name}`, 'error');
+      }
+    } catch (err) {
+      console.error(err);
+      showToast(`"${file.name}" の読み込みに失敗: ${err.message}`, 'error');
+    }
+  }
+}
+
+async function loadShapefileZip(file) {
+  const buf = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(buf);
+  const groups = new Map();
+
+  for (const [path, entry] of Object.entries(zip.files)) {
+    if (entry.dir || path.startsWith('__MACOSX/')) continue;
+    const ext = getExt(path);
+    if (['shp', 'dbf', 'prj', 'cpg'].includes(ext)) {
+      const base = stripExt(path);
+      if (!groups.has(base)) groups.set(base, {});
+      groups.get(base)[ext] = entry;
+    }
+  }
+
+  let loadedCount = 0;
+  for (const [base, group] of groups.entries()) {
+    if (!group.shp) continue;
+    const shpBuf = await group.shp.async('arraybuffer');
+    const dbfBuf = group.dbf ? await group.dbf.async('arraybuffer') : null;
+    const prjStr = group.prj ? await group.prj.async('text') : null;
+    const cpgStr = group.cpg ? (await group.cpg.async('text')).trim() : null;
+    const geojson = parseShapefileBuffers(shpBuf, dbfBuf, prjStr, cpgStr);
+    const layerName = base.split('/').pop() || stripExt(file.name);
+    addVectorLayer(layerName, geojson, 'SHP');
+    loadedCount++;
+    showToast(`Shapefile "${layerName}" を読み込みました (${geojson.features.length}件)`, 'success');
+  }
+  if (loadedCount === 0) {
+    throw new Error('ZIP内に .shp ファイルが見つかりませんでした');
+  }
+}
+
+/* Parse SHP + Japanese-aware DBF */
+function parseShapefileBuffers(shpBuf, dbfBuf, prjStr, cpgStr) {
+  const geometries = shp.parseShp(shpBuf, prjStr || undefined);
+  let propertiesList = geometries.map(() => ({}));
+  if (dbfBuf) {
+    const selectedEnc = document.getElementById('dbf-encoding').value;
+    propertiesList = parseDbfCustom(dbfBuf, selectedEnc, cpgStr);
+  }
+  const features = geometries.map((geom, i) => ({
+    type: 'Feature',
+    geometry: geom || null,
+    properties: propertiesList[i] || {}
+  }));
+  return { type: 'FeatureCollection', features };
+}
+
+/* Custom DBF Parser with Auto UTF-8 / Shift_JIS Detection */
+function parseDbfCustom(buffer, encodingPref, cpgStr) {
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  const numRecords = view.getUint32(4, true);
+  const headerLen = view.getUint16(8, true);
+  const recordLen = view.getUint16(10, true);
+  const ldid = bytes[29];
+
+  // Determine encoding
+  let enc = 'utf-8';
+  if (encodingPref === 'shift_jis' || encodingPref === 'utf-8') {
+    enc = encodingPref;
+  } else {
+    // Auto-detect from CPG or LDID or byte validity
+    const cpg = (cpgStr || '').toLowerCase();
+    if (cpg.includes('932') || cpg.includes('sjis') || cpg.includes('shift')) {
+      enc = 'shift_jis';
+    } else if (cpg.includes('utf')) {
+      enc = 'utf-8';
+    } else if (ldid === 0x13) {
+      enc = 'shift_jis';
+    } else {
+      // Probe data bytes: try strict UTF-8 decode; if invalid, fallback to Shift_JIS
+      const sample = bytes.subarray(headerLen, Math.min(bytes.length, headerLen + 8192));
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(sample);
+        enc = 'utf-8';
+      } catch {
+        enc = 'shift_jis';
+      }
+    }
+  }
+  const decoder = new TextDecoder(enc);
+
+  // Read field descriptors
+  const fields = [];
+  let offset = 32;
+  while (offset < headerLen - 1 && bytes[offset] !== 0x0D) {
+    let nameEnd = offset;
+    while (nameEnd < offset + 11 && bytes[nameEnd] !== 0) nameEnd++;
+    const name = decoder.decode(bytes.subarray(offset, nameEnd)).trim();
+    const type = String.fromCharCode(bytes[offset + 11]);
+    const length = bytes[offset + 16];
+    const decimals = bytes[offset + 17];
+    fields.push({ name, type, length, decimals });
+    offset += 32;
+  }
+
+  // Read records
+  const records = [];
+  let recOffset = headerLen;
+  for (let i = 0; i < numRecords; i++) {
+    if (recOffset + recordLen > bytes.length) break;
+    const deleted = bytes[recOffset] === 0x2A; // '*'
+    let fOff = recOffset + 1;
+    const props = {};
+    for (const f of fields) {
+      const rawBytes = bytes.subarray(fOff, fOff + f.length);
+      fOff += f.length;
+      const rawStr = decoder.decode(rawBytes).replace(/\0/g, '').trim();
+      if (f.type === 'N' || f.type === 'F') {
+        props[f.name] = rawStr === '' ? null : (isNaN(Number(rawStr)) ? rawStr : Number(rawStr));
+      } else if (f.type === 'L') {
+        props[f.name] = (rawStr === 'T' || rawStr === 't' || rawStr === 'Y' || rawStr === 'y');
+      } else {
+        props[f.name] = rawStr;
+      }
+    }
+    if (!deleted) records.push(props);
+    recOffset += recordLen;
+  }
+  return records;
+}
+
+/* Normalize GeoJSON */
+function normalizeGeoJSON(json) {
+  if (!json || typeof json !== 'object') throw new Error('無効なGeoJSONです');
+  if (json.type === 'FeatureCollection' && Array.isArray(json.features)) {
+    return {
+      type: 'FeatureCollection',
+      features: json.features.map(f => ({
+        type: 'Feature',
+        geometry: f.geometry || null,
+        properties: (f.properties && typeof f.properties === 'object') ? { ...f.properties } : {}
+      }))
+    };
+  }
+  if (json.type === 'Feature') {
+    return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: json.geometry, properties: { ...(json.properties || {}) } }] };
+  }
+  if (['Point', 'MultiPoint', 'LineString', 'MultiLineString', 'Polygon', 'MultiPolygon'].includes(json.type)) {
+    return { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: json, properties: {} }] };
+  }
+  throw new Error('サポートされていないGeoJSON型です');
+}
+
+/* Custom KML Parser (Placemark, Point, LineString, Polygon, MultiGeometry, ExtendedData) */
+function parseKML(kmlText) {
+  const parser = new DOMParser();
+  const xml = parser.parseFromString(kmlText, 'text/xml');
+  if (xml.querySelector('parsererror')) {
+    throw new Error('KML XMLの構文エラーです');
+  }
+
+  const features = [];
+  const placemarks = xml.getElementsByTagNameNS('*', 'Placemark');
+
+  for (let i = 0; i < placemarks.length; i++) {
+    const pm = placemarks[i];
+    const props = {};
+
+    const nameEl = getDirectChild(pm, 'name');
+    if (nameEl && nameEl.textContent.trim()) props.name = nameEl.textContent.trim();
+    const descEl = getDirectChild(pm, 'description');
+    if (descEl && descEl.textContent.trim()) props.description = descEl.textContent.trim();
+
+    // ExtendedData -> Data
+    const dataEls = pm.getElementsByTagNameNS('*', 'Data');
+    for (let j = 0; j < dataEls.length; j++) {
+      const k = dataEls[j].getAttribute('name');
+      const vEl = dataEls[j].getElementsByTagNameNS('*', 'value')[0];
+      if (k) props[k] = vEl ? vEl.textContent.trim() : '';
+    }
+    // ExtendedData -> SimpleData
+    const simpleEls = pm.getElementsByTagNameNS('*', 'SimpleData');
+    for (let j = 0; j < simpleEls.length; j++) {
+      const k = simpleEls[j].getAttribute('name');
+      if (k) props[k] = simpleEls[j].textContent.trim();
+    }
+
+    const geoms = extractKmlGeometries(pm);
+    if (geoms.length === 1) {
+      features.push({ type: 'Feature', geometry: geoms[0], properties: props });
+    } else if (geoms.length > 1) {
+      // Combine if same type, otherwise emit separate features
+      const types = new Set(geoms.map(g => g.type));
+      if (types.size === 1) {
+        const t = geoms[0].type;
+        if (t === 'Point') features.push({ type: 'Feature', geometry: { type: 'MultiPoint', coordinates: geoms.map(g => g.coordinates) }, properties: props });
+        else if (t === 'LineString') features.push({ type: 'Feature', geometry: { type: 'MultiLineString', coordinates: geoms.map(g => g.coordinates) }, properties: props });
+        else if (t === 'Polygon') features.push({ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: geoms.map(g => g.coordinates) }, properties: props });
+        else geoms.forEach(g => features.push({ type: 'Feature', geometry: g, properties: { ...props } }));
+      } else {
+        geoms.forEach(g => features.push({ type: 'Feature', geometry: g, properties: { ...props } }));
+      }
+    }
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+function getDirectChild(el, tagName) {
+  for (const child of el.children) {
+    if (child.localName === tagName) return child;
+  }
+  return null;
+}
+
+function parseKmlCoords(coordText) {
+  const coords = [];
+  const tokens = coordText.trim().split(/\s+/);
+  for (const tok of tokens) {
+    if (!tok) continue;
+    const parts = tok.split(',').map(Number);
+    if (parts.length >= 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      coords.push(parts.length >= 3 && !isNaN(parts[2]) ? [parts[0], parts[1], parts[2]] : [parts[0], parts[1]]);
+    }
+  }
+  return coords;
+}
+
+function extractKmlGeometries(node) {
+  const geoms = [];
+  for (const child of node.children) {
+    const tag = child.localName;
+    if (tag === 'Point') {
+      const cEl = child.getElementsByTagName('coordinates')[0];
+      if (cEl) {
+        const pts = parseKmlCoords(cEl.textContent);
+        if (pts.length) geoms.push({ type: 'Point', coordinates: pts[0] });
+      }
+    } else if (tag === 'LineString') {
+      const cEl = child.getElementsByTagName('coordinates')[0];
+      if (cEl) {
+        const pts = parseKmlCoords(cEl.textContent);
+        if (pts.length >= 2) geoms.push({ type: 'LineString', coordinates: pts });
+      }
+    } else if (tag === 'Polygon') {
+      const rings = [];
+      const outer = child.getElementsByTagName('outerBoundaryIs')[0];
+      if (outer) {
+        const cEl = outer.getElementsByTagName('coordinates')[0];
+        if (cEl) {
+          const pts = parseKmlCoords(cEl.textContent);
+          if (pts.length >= 3) rings.push(closeRing(pts));
+        }
+      }
+      const inners = child.getElementsByTagName('innerBoundaryIs');
+      for (let k = 0; k < inners.length; k++) {
+        const cEl = inners[k].getElementsByTagName('coordinates')[0];
+        if (cEl) {
+          const pts = parseKmlCoords(cEl.textContent);
+          if (pts.length >= 3) rings.push(closeRing(pts));
+        }
+      }
+      if (rings.length) geoms.push({ type: 'Polygon', coordinates: rings });
+    } else if (tag === 'MultiGeometry') {
+      geoms.push(...extractKmlGeometries(child));
+    }
+  }
+  return geoms;
+}
+
+function closeRing(pts) {
+  const first = pts[0], last = pts[pts.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) return [...pts, [...first]];
+  return pts;
+}
+
+/* =========================================================================
+   4. LAYER MANAGEMENT & MAP RENDERING
+   ========================================================================= */
+function addVectorLayer(name, geojson, sourceFormat) {
+  const color = COLOR_PALETTE[state.colorIdx % COLOR_PALETTE.length];
+  state.colorIdx++;
+
+  // Assign internal stable _fid to each feature
+  geojson.features.forEach((f, idx) => {
+    f._fid = idx + 1;
+    if (!f.properties || typeof f.properties !== 'object') f.properties = {};
+  });
+
+  const layerObj = {
+    id: 'lyr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    name,
+    sourceFormat,
+    geojson,
+    visible: true,
+    modified: false,
+    selectedIds: new Set(),
+    undoStack: [],
+    style: {
+      fillColor: color,
+      strokeColor: color,
+      fillOpacity: 0.35,
+      weight: 2.5,
+      radius: 6,
+      labelField: ''
+    },
+    leafletLayer: null
+  };
+
+  state.layers.unshift(layerObj); // Top of layer list = top on map
+  state.activeLayerId = layerObj.id;
+
+  rebuildLeafletLayer(layerObj);
+  syncLayerZOrder();
+  renderLayerList();
+  zoomToLayer(layerObj);
+  if (document.getElementById('attr-dock').classList.contains('open')) {
+    renderAttributeTable();
+  }
+}
+
+function getLayerGeomCategory(layerObj) {
+  const types = new Set();
+  for (const f of layerObj.geojson.features) {
+    if (!f.geometry) continue;
+    const t = f.geometry.type;
+    if (t.includes('Point')) types.add('point');
+    else if (t.includes('Line')) types.add('line');
+    else if (t.includes('Polygon')) types.add('polygon');
+  }
+  if (types.size === 1) return [...types][0];
+  if (types.size > 1) return 'mixed';
+  return 'empty';
+}
+
+function rebuildLeafletLayer(layerObj) {
+  if (layerObj.leafletLayer) {
+    state.map.removeLayer(layerObj.leafletLayer);
+    layerObj.leafletLayer = null;
+  }
+
+  const st = layerObj.style;
+  const lg = L.geoJSON(layerObj.geojson, {
+    style: feature => {
+      const isSel = layerObj.selectedIds.has(feature._fid);
+      return {
+        color: isSel ? '#facc15' : st.strokeColor,
+        weight: isSel ? st.weight + 2 : st.weight,
+        fillColor: isSel ? '#fde047' : st.fillColor,
+        fillOpacity: isSel ? Math.min(0.75, st.fillOpacity + 0.25) : st.fillOpacity
+      };
+    },
+    pointToLayer: (feature, latlng) => {
+      const isSel = layerObj.selectedIds.has(feature._fid);
+      return L.circleMarker(latlng, {
+        radius: isSel ? st.radius + 2 : st.radius,
+        color: isSel ? '#ca8a04' : '#ffffff',
+        weight: isSel ? 2.5 : 1.5,
+        fillColor: isSel ? '#facc15' : st.fillColor,
+        fillOpacity: 0.9
+      });
+    },
+    onEachFeature: (feature, layer) => {
+      if (st.labelField && feature.properties && feature.properties[st.labelField] != null && feature.properties[st.labelField] !== '') {
+        layer.bindTooltip(String(feature.properties[st.labelField]), {
+          permanent: true,
+          direction: 'center',
+          className: 'gis-label'
+        });
+      }
+      layer.on('click', e => {
+        if (state.tool === 'measure-dist' || state.tool === 'measure-area') return;
+        L.DomEvent.stopPropagation(e);
+        onFeatureClick(layerObj, feature, e.originalEvent);
+      });
+    }
+  });
+
+  layerObj.leafletLayer = lg;
+  if (layerObj.visible) lg.addTo(state.map);
+}
+
+function syncLayerZOrder() {
+  // Layers at index 0 should be on top
+  for (let i = state.layers.length - 1; i >= 0; i--) {
+    const l = state.layers[i];
+    if (l.visible && l.leafletLayer) {
+      l.leafletLayer.bringToFront();
+    }
+  }
+}
+
+function renderLayerList() {
+  const list = document.getElementById('layer-list');
+  const hint = document.getElementById('layer-empty-hint');
+  list.innerHTML = '';
+  hint.style.display = state.layers.length ? 'none' : 'block';
+
+  state.layers.forEach(layer => {
+    const cat = getLayerGeomCategory(layer);
+    const el = document.createElement('div');
+    el.className = 'layer-item' + (layer.id === state.activeLayerId ? ' active' : '');
+    el.onclick = () => selectActiveLayer(layer.id);
+
+    const swatchClass = cat === 'point' ? 'point' : (cat === 'line' ? 'line' : '');
+    const swatchStyle = cat === 'line'
+      ? `background:${layer.style.strokeColor};`
+      : `background:${layer.style.fillColor};border-color:${layer.style.strokeColor};`;
+
+    el.innerHTML = `
+      <input type="checkbox" ${layer.visible ? 'checked' : ''} title="表示/非表示">
+      <div class="layer-swatch ${swatchClass}" style="${swatchStyle}" title="クリックでスタイル変更"></div>
+      <div class="layer-info">
+        <div class="layer-name" title="${escapeHtml(layer.name)}">${escapeHtml(layer.name)}</div>
+        <div class="layer-meta">
+          <span class="layer-badge">${layer.sourceFormat}</span>
+          <span>${layer.geojson.features.length}件</span>
+          ${layer.modified ? '<span class="layer-badge edited">編集済</span>' : ''}
+        </div>
+      </div>
+      <div class="layer-actions">
+        <button class="icon-btn" title="ズーム" data-act="zoom">⌖</button>
+        <button class="icon-btn" title="属性テーブル" data-act="attr">▦</button>
+        <button class="icon-btn" title="変換・出力" data-act="export">↓</button>
+      </div>
+    `;
+
+    const chk = el.querySelector('input[type="checkbox"]');
+    chk.onclick = e => e.stopPropagation();
+    chk.onchange = () => {
+      layer.visible = chk.checked;
+      if (layer.visible) {
+        layer.leafletLayer.addTo(state.map);
+        syncLayerZOrder();
+      } else {
+        state.map.removeLayer(layer.leafletLayer);
+      }
+    };
+
+    el.querySelector('.layer-swatch').onclick = e => {
+      e.stopPropagation();
+      selectActiveLayer(layer.id);
+      openStyleModal();
+    };
+
+    el.querySelector('[data-act="zoom"]').onclick = e => { e.stopPropagation(); zoomToLayer(layer); };
+    el.querySelector('[data-act="attr"]').onclick = e => { e.stopPropagation(); selectActiveLayer(layer.id); openAttributeTable(); };
+    el.querySelector('[data-act="export"]').onclick = e => { e.stopPropagation(); selectActiveLayer(layer.id); openExportModal(); };
+
+    list.appendChild(el);
+  });
+}
+
+function getActiveLayer() {
+  return state.layers.find(l => l.id === state.activeLayerId) || null;
+}
+
+function selectActiveLayer(id) {
+  state.activeLayerId = id;
+  state.sortCol = null;
+  renderLayerList();
+  if (document.getElementById('attr-dock').classList.contains('open')) {
+    renderAttributeTable();
+  }
+}
+
+function moveActiveLayer(delta) {
+  const idx = state.layers.findIndex(l => l.id === state.activeLayerId);
+  if (idx < 0) return;
+  const newIdx = idx + delta;
+  if (newIdx < 0 || newIdx >= state.layers.length) return;
+  const [item] = state.layers.splice(idx, 1);
+  state.layers.splice(newIdx, 0, item);
+  syncLayerZOrder();
+  renderLayerList();
+}
+
+function removeActiveLayer() {
+  const layer = getActiveLayer();
+  if (!layer) return;
+  if (!confirm(`レイヤ「${layer.name}」を削除しますか？`)) return;
+  if (layer.leafletLayer) state.map.removeLayer(layer.leafletLayer);
+  state.layers = state.layers.filter(l => l.id !== layer.id);
+  state.activeLayerId = state.layers.length ? state.layers[0].id : null;
+  renderLayerList();
+  if (document.getElementById('attr-dock').classList.contains('open')) renderAttributeTable();
+  setStatus(`レイヤ「${layer.name}」を削除しました`);
+}
+
+function clearAllLayers() {
+  if (!state.layers.length) return;
+  if (!confirm('すべてのレイヤを削除しますか？')) return;
+  state.layers.forEach(l => { if (l.leafletLayer) state.map.removeLayer(l.leafletLayer); });
+  state.layers = [];
+  state.activeLayerId = null;
+  renderLayerList();
+  closeAttrDock();
+  setStatus('すべてのレイヤを削除しました');
+}
+
+function zoomToLayer(layer) {
+  if (!layer || !layer.leafletLayer) return;
+  const bounds = layer.leafletLayer.getBounds();
+  if (bounds && bounds.isValid()) {
+    state.map.fitBounds(bounds, { padding: [32, 32], maxZoom: 17 });
+  }
+}
+
+function zoomToActiveLayer() {
+  const l = getActiveLayer();
+  if (l) zoomToLayer(l);
+  else showToast('選択中のレイヤがありません', 'info');
+}
+
+function zoomToAllLayers() {
+  const bounds = L.latLngBounds([]);
+  state.layers.forEach(l => {
+    if (l.visible && l.leafletLayer) {
+      const b = l.leafletLayer.getBounds();
+      if (b && b.isValid()) bounds.extend(b);
+    }
+  });
+  if (bounds.isValid()) state.map.fitBounds(bounds, { padding: [32, 32], maxZoom: 17 });
+  else showToast('表示中のレイヤがありません', 'info');
+}
+
+/* =========================================================================
+   5. TOOLS (PAN, IDENTIFY, SELECT, MEASURE)
+   ========================================================================= */
+function setTool(tool) {
+  state.tool = tool;
+  ['pan', 'identify', 'select', 'measure-dist', 'measure-area'].forEach(t => {
+    const btn = document.getElementById('tool-' + t);
+    if (btn) btn.classList.toggle('active', t === tool);
+  });
+
+  const mapEl = document.getElementById('map');
+  mapEl.classList.remove('cursor-identify', 'cursor-measure', 'cursor-select');
+  if (tool === 'identify') mapEl.classList.add('cursor-identify');
+  else if (tool === 'select') mapEl.classList.add('cursor-select');
+  else if (tool.startsWith('measure')) mapEl.classList.add('cursor-measure');
+
+  const banner = document.getElementById('measure-banner');
+  if (tool.startsWith('measure')) {
+    resetMeasure();
+    banner.classList.add('visible');
+    document.getElementById('measure-text').textContent =
+      tool === 'measure-dist' ? '距離計測: 地図をクリックして点を追加' : '面積計測: 地図をクリックして頂点を追加 (3点以上)';
+  } else {
+    banner.classList.remove('visible');
+    resetMeasure();
+  }
+}
+
+function onFeatureClick(layerObj, feature, originalEvent) {
+  if (state.tool === 'select') {
+    if (!originalEvent.ctrlKey && !originalEvent.metaKey) {
+      layerObj.selectedIds.clear();
+    }
+    if (layerObj.selectedIds.has(feature._fid)) {
+      layerObj.selectedIds.delete(feature._fid);
+    } else {
+      layerObj.selectedIds.add(feature._fid);
+    }
+    state.activeLayerId = layerObj.id;
+    rebuildLeafletLayer(layerObj);
+    syncLayerZOrder();
+    renderLayerList();
+    if (document.getElementById('attr-dock').classList.contains('open')) renderAttributeTable();
+    setStatus(`選択中: ${layerObj.selectedIds.size} 地物`);
+  } else {
+    // Identify (also works smoothly in pan mode when clicking a feature!)
+    state.activeLayerId = layerObj.id;
+    layerObj.selectedIds.clear();
+    layerObj.selectedIds.add(feature._fid);
+    rebuildLeafletLayer(layerObj);
+    syncLayerZOrder();
+    renderLayerList();
+    showIdentifyPanel(layerObj, feature);
+    if (document.getElementById('attr-dock').classList.contains('open')) renderAttributeTable();
+  }
+}
+
+function clearSelection() {
+  state.layers.forEach(l => {
+    if (l.selectedIds.size) {
+      l.selectedIds.clear();
+      rebuildLeafletLayer(l);
+    }
+  });
+  syncLayerZOrder();
+  if (document.getElementById('attr-dock').classList.contains('open')) renderAttributeTable();
+  setStatus('選択を解除しました');
+}
+
+function onMapClick(e) {
+  if (state.tool === 'measure-dist' || state.tool === 'measure-area') {
+    state.measurePoints.push(e.latlng);
+    updateMeasureDrawing();
+  }
+}
+
+function resetMeasure() {
+  state.measurePoints = [];
+  if (state.measureLayerGroup) state.measureLayerGroup.clearLayers();
+}
+
+function updateMeasureDrawing() {
+  state.measureLayerGroup.clearLayers();
+  const pts = state.measurePoints;
+  pts.forEach(p => {
+    L.circleMarker(p, { radius: 4, color: '#ef4444', fillColor: '#fff', fillOpacity: 1, weight: 2 }).addTo(state.measureLayerGroup);
+  });
+
+  if (state.tool === 'measure-dist' && pts.length >= 2) {
+    L.polyline(pts, { color: '#ef4444', weight: 3, dashArray: '6,4' }).addTo(state.measureLayerGroup);
+    let total = 0;
+    for (let i = 1; i < pts.length; i++) total += pts[i - 1].distanceTo(pts[i]);
+    const txt = total >= 1000 ? `${(total / 1000).toFixed(3)} km` : `${total.toFixed(1)} m`;
+    document.getElementById('measure-text').textContent = `総距離: ${txt} (${pts.length}点)`;
+  } else if (state.tool === 'measure-area' && pts.length >= 2) {
+    if (pts.length >= 3) {
+      L.polygon(pts, { color: '#ef4444', fillColor: '#ef4444', fillOpacity: 0.2, weight: 2 }).addTo(state.measureLayerGroup);
+      const area = calcGeodesicArea(pts);
+      const txt = area >= 1e6 ? `${(area / 1e6).toFixed(4)} km²` : `${area.toFixed(1)} m²`;
+      document.getElementById('measure-text').textContent = `面積: ${txt} (${pts.length}頂点)`;
+    } else {
+      L.polyline(pts, { color: '#ef4444', weight: 2, dashArray: '4,4' }).addTo(state.measureLayerGroup);
+    }
+  }
+}
+
+function calcGeodesicArea(latlngs) {
+  // Spherical excess approximation (m²)
+  const R = 6378137;
+  const rad = Math.PI / 180;
+  let area = 0;
+  const n = latlngs.length;
+  for (let i = 0; i < n; i++) {
+    const p1 = latlngs[i];
+    const p2 = latlngs[(i + 1) % n];
+    area += (p2.lng - p1.lng) * rad * (2 + Math.sin(p1.lat * rad) + Math.sin(p2.lat * rad));
+  }
+  return Math.abs(area * R * R / 2);
+}
+
+/* =========================================================================
+   6. IDENTIFY PANEL (RIGHT SIDEBAR)
+   ========================================================================= */
+function toggleRightPanel(forceState) {
+  const el = document.getElementById('sidebar-right');
+  const next = typeof forceState === 'boolean' ? forceState : !el.classList.contains('open');
+  el.classList.toggle('open', next);
+  setTimeout(() => state.map.invalidateSize(), 50);
+}
+
+function showIdentifyPanel(layerObj, feature) {
+  state.lastIdentified = { layerId: layerObj.id, fid: feature._fid };
+  toggleRightPanel(true);
+  const body = document.getElementById('identify-body');
+  const fields = getLayerFields(layerObj);
+  const gType = feature.geometry ? feature.geometry.type : 'None';
+
+  let rowsHtml = '';
+  if (fields.length === 0) {
+    rowsHtml = `<tr><td colspan="2" style="color:var(--text-muted);text-align:center;">属性フィールドがありません</td></tr>`;
+  } else {
+    fields.forEach(key => {
+      const val = feature.properties[key] ?? '';
+      if (state.editMode) {
+        rowsHtml += `<tr>
+          <td>${escapeHtml(key)}</td>
+          <td><input type="text" data-field="${escapeAttr(key)}" value="${escapeAttr(String(val))}"></td>
+        </tr>`;
+      } else {
+        rowsHtml += `<tr>
+          <td>${escapeHtml(key)}</td>
+          <td>${escapeHtml(String(val))}</td>
+        </tr>`;
+      }
+    });
+  }
+
+  body.innerHTML = `
+    <div class="identify-card">
+      <div class="identify-card-head">
+        <span>${escapeHtml(layerObj.name)}</span>
+        <span class="layer-badge">FID: ${feature._fid}</span>
+      </div>
+      <div style="padding:6px 10px;font-size:11.5px;color:var(--text-muted);border-bottom:1px solid var(--border-light);display:flex;justify-content:space-between;align-items:center;">
+        <span>ジオメトリ: <b>${gType}</b></span>
+        <button class="btn" style="height:22px;padding:0 8px;font-size:11px;" onclick="toggleEditMode()">
+          ${state.editMode ? '編集終了' : '属性を編集'}
+        </button>
+      </div>
+      <table class="identify-table"><tbody>${rowsHtml}</tbody></table>
+    </div>
+  `;
+
+  if (state.editMode) {
+    body.querySelectorAll('input[data-field]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const key = inp.getAttribute('data-field');
+        pushUndoSnapshot(layerObj);
+        feature.properties[key] = coerceValue(inp.value, feature.properties[key]);
+        layerObj.modified = true;
+        renderLayerList();
+        if (layerObj.style.labelField === key) {
+          rebuildLeafletLayer(layerObj);
+          syncLayerZOrder();
+        }
+        if (document.getElementById('attr-dock').classList.contains('open')) renderAttributeTable();
+        setStatus(`属性を更新しました (${key})`);
+      });
+    });
+  }
+}
+
+/* =========================================================================
+   7. ATTRIBUTE TABLE & FIELD EDITING
+   ========================================================================= */
+function getLayerFields(layerObj) {
+  const keys = new Set();
+  layerObj.geojson.features.forEach(f => {
+    if (f.properties) Object.keys(f.properties).forEach(k => keys.add(k));
+  });
+  return Array.from(keys);
+}
+
+function toggleAttrDock() {
+  const dock = document.getElementById('attr-dock');
+  if (dock.classList.contains('open')) closeAttrDock();
+  else openAttributeTable();
+}
+
+function openAttributeTable() {
+  if (!getActiveLayer()) {
+    showToast('属性テーブルを開くレイヤを選択してください', 'info');
+    return;
+  }
+  document.getElementById('attr-dock').classList.add('open');
+  document.getElementById('btn-attr-table').classList.add('active');
+  renderAttributeTable();
+  setTimeout(() => state.map.invalidateSize(), 50);
+}
+
+function closeAttrDock() {
+  document.getElementById('attr-dock').classList.remove('open');
+  document.getElementById('btn-attr-table').classList.remove('active');
+  setTimeout(() => state.map.invalidateSize(), 50);
+}
+
+function toggleEditMode() {
+  if (!getActiveLayer() && !state.editMode) {
+    showToast('編集するレイヤを読み込んで選択してください', 'info');
+    return;
+  }
+  state.editMode = !state.editMode;
+  document.getElementById('btn-edit-mode').classList.toggle('edit-active', state.editMode);
+  document.getElementById('attr-edit-btn').classList.toggle('edit-active', state.editMode);
+
+  if (document.getElementById('attr-dock').classList.contains('open')) {
+    renderAttributeTable();
+  }
+  if (state.lastIdentified && document.getElementById('sidebar-right').classList.contains('open')) {
+    const l = state.layers.find(x => x.id === state.lastIdentified.layerId);
+    const f = l && l.geojson.features.find(x => x._fid === state.lastIdentified.fid);
+    if (l && f) showIdentifyPanel(l, f);
+  }
+  setStatus(state.editMode ? '編集モード ON — セルや地物情報パネルから属性を直接編集できます' : '編集モード OFF');
+}
+
+function renderAttributeTable() {
+  const layer = getActiveLayer();
+  const thead = document.querySelector('#attr-table thead');
+  const tbody = document.querySelector('#attr-table tbody');
+  const titleEl = document.getElementById('attr-dock-title');
+  const countEl = document.getElementById('attr-count-label');
+
+  if (!layer) {
+    titleEl.textContent = '属性テーブル (レイヤ未選択)';
+    thead.innerHTML = '';
+    tbody.innerHTML = '';
+    countEl.textContent = '';
+    return;
+  }
+
+  titleEl.textContent = `属性テーブル — ${layer.name}` + (state.editMode ? ' [編集中]' : '');
+  const fields = getLayerFields(layer);
+  const query = (document.getElementById('attr-search-input').value || '').trim().toLowerCase();
+
+  let rows = layer.geojson.features.slice();
+  if (query) {
+    rows = rows.filter(f => {
+      if (String(f._fid).includes(query)) return true;
+      return fields.some(k => String(f.properties[k] ?? '').toLowerCase().includes(query));
+    });
+  }
+
+  if (state.sortCol) {
+    rows.sort((a, b) => {
+      const va = state.sortCol === '_fid' ? a._fid : (a.properties[state.sortCol] ?? '');
+      const vb = state.sortCol === '_fid' ? b._fid : (b.properties[state.sortCol] ?? '');
+      const cmp = (typeof va === 'number' && typeof vb === 'number')
+        ? va - vb
+        : String(va).localeCompare(String(vb), 'ja', { numeric: true });
+      return state.sortAsc ? cmp : -cmp;
+    });
+  }
+
+  countEl.textContent = `表示: ${rows.length} / 全 ${layer.geojson.features.length} 件 (選択: ${layer.selectedIds.size})`;
+
+  // Header
+  thead.innerHTML = '';
+  const headTr = document.createElement('tr');
+  const fidTh = document.createElement('th');
+  fidTh.style.width = '48px';
+  fidTh.textContent = `FID ${state.sortCol === '_fid' ? (state.sortAsc ? '▲' : '▼') : ''}`;
+  fidTh.addEventListener('click', () => sortAttrBy('_fid'));
+  headTr.appendChild(fidTh);
+
+  fields.forEach(k => {
+    const th = document.createElement('th');
+    const arrow = state.sortCol === k ? (state.sortAsc ? ' ▲' : ' ▼') : '';
+    th.textContent = k + arrow;
+    th.addEventListener('click', () => sortAttrBy(k));
+    headTr.appendChild(th);
+  });
+  thead.appendChild(headTr);
+
+  // Body
+  tbody.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  rows.forEach(f => {
+    const tr = document.createElement('tr');
+    if (layer.selectedIds.has(f._fid)) tr.classList.add('selected');
+
+    tr.addEventListener('click', e => {
+      if (e.target.tagName === 'INPUT') return;
+      if (!e.ctrlKey && !e.metaKey) layer.selectedIds.clear();
+      if (layer.selectedIds.has(f._fid) && (e.ctrlKey || e.metaKey)) layer.selectedIds.delete(f._fid);
+      else layer.selectedIds.add(f._fid);
+      rebuildLeafletLayer(layer);
+      syncLayerZOrder();
+      renderAttributeTable();
+    });
+    tr.addEventListener('dblclick', e => {
+      if (e.target.tagName === 'INPUT') return;
+      zoomToFeature(f);
+    });
+
+    const fidTd = document.createElement('td');
+    fidTd.className = 'fid-col';
+    fidTd.textContent = f._fid;
+    tr.appendChild(fidTd);
+
+    fields.forEach(k => {
+      const td = document.createElement('td');
+      const val = f.properties[k] ?? '';
+      if (state.editMode) {
+        td.className = 'editable';
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = val;
+        inp.addEventListener('change', () => {
+          pushUndoSnapshot(layer);
+          f.properties[k] = coerceValue(inp.value, f.properties[k]);
+          layer.modified = true;
+          renderLayerList();
+          if (layer.style.labelField === k) {
+            rebuildLeafletLayer(layer);
+            syncLayerZOrder();
+          }
+          setStatus(`FID:${f._fid} の "${k}" を更新しました`);
+        });
+        td.appendChild(inp);
+      } else {
+        td.textContent = val;
+        td.title = String(val);
+      }
+      tr.appendChild(td);
+    });
+    frag.appendChild(tr);
+  });
+  tbody.appendChild(frag);
+}
+
+function sortAttrBy(col) {
+  if (state.sortCol === col) state.sortAsc = !state.sortAsc;
+  else { state.sortCol = col; state.sortAsc = true; }
+  renderAttributeTable();
+}
+
+function pushUndoSnapshot(layer) {
+  const snap = JSON.stringify(layer.geojson);
+  layer.undoStack.push(snap);
+  if (layer.undoStack.length > 25) layer.undoStack.shift();
+}
+
+function undoLayerEdit() {
+  const layer = getActiveLayer();
+  if (!layer || !layer.undoStack.length) {
+    showToast('元に戻せる変更がありません', 'info');
+    return;
+  }
+  layer.geojson = JSON.parse(layer.undoStack.pop());
+  rebuildLeafletLayer(layer);
+  syncLayerZOrder();
+  renderAttributeTable();
+  showToast('直前の変更を元に戻しました', 'info');
+}
+
+function openAddFieldModal() {
+  if (!getActiveLayer()) return showToast('レイヤを選択してください', 'info');
+  document.getElementById('new-field-name').value = '';
+  document.getElementById('new-field-default').value = '';
+  openModal('modal-add-field');
+}
+
+function confirmAddField() {
+  const layer = getActiveLayer();
+  if (!layer) return;
+  const name = document.getElementById('new-field-name').value.trim();
+  const type = document.getElementById('new-field-type').value;
+  const defRaw = document.getElementById('new-field-default').value;
+  if (!name) return showToast('フィールド名を入力してください', 'error');
+
+  pushUndoSnapshot(layer);
+  let defVal = defRaw;
+  if (type === 'integer') defVal = defRaw === '' ? 0 : parseInt(defRaw, 10) || 0;
+  else if (type === 'number') defVal = defRaw === '' ? 0 : parseFloat(defRaw) || 0;
+
+  layer.geojson.features.forEach(f => {
+    if (!(name in f.properties)) f.properties[name] = defVal;
+  });
+  layer.modified = true;
+  closeModal('modal-add-field');
+  renderLayerList();
+  renderAttributeTable();
+  showToast(`フィールド「${name}」を追加しました`, 'success');
+}
+
+function openDeleteFieldModal() {
+  const layer = getActiveLayer();
+  if (!layer) return showToast('レイヤを選択してください', 'info');
+  const fields = getLayerFields(layer);
+  if (!fields.length) return showToast('削除できるフィールドがありません', 'info');
+  const sel = document.getElementById('del-field-select');
+  sel.innerHTML = fields.map(f => `<option value="${escapeAttr(f)}">${escapeHtml(f)}</option>`).join('');
+  openModal('modal-del-field');
+}
+
+function confirmDeleteField() {
+  const layer = getActiveLayer();
+  if (!layer) return;
+  const field = document.getElementById('del-field-select').value;
+  if (!field) return;
+  pushUndoSnapshot(layer);
+  layer.geojson.features.forEach(f => { delete f.properties[field]; });
+  if (layer.style.labelField === field) layer.style.labelField = '';
+  layer.modified = true;
+  closeModal('modal-del-field');
+  rebuildLeafletLayer(layer);
+  syncLayerZOrder();
+  renderLayerList();
+  renderAttributeTable();
+  showToast(`フィールド「${field}」を削除しました`, 'success');
+}
+
+function deleteSelectedFeatures() {
+  const layer = getActiveLayer();
+  if (!layer || !layer.selectedIds.size) {
+    return showToast('削除する地物(行)を選択してください', 'info');
+  }
+  if (!confirm(`選択中の ${layer.selectedIds.size} 件の地物を削除しますか？`)) return;
+  pushUndoSnapshot(layer);
+  layer.geojson.features = layer.geojson.features.filter(f => !layer.selectedIds.has(f._fid));
+  layer.selectedIds.clear();
+  layer.modified = true;
+  rebuildLeafletLayer(layer);
+  syncLayerZOrder();
+  renderLayerList();
+  renderAttributeTable();
+  showToast('選択した地物を削除しました', 'success');
+}
+
+function zoomToSelectedFeatures() {
+  const layer = getActiveLayer();
+  if (!layer || !layer.selectedIds.size) return showToast('選択中の地物がありません', 'info');
+  const selectedFeatures = layer.geojson.features.filter(f => layer.selectedIds.has(f._fid));
+  const tmp = L.geoJSON({ type: 'FeatureCollection', features: selectedFeatures });
+  const b = tmp.getBounds();
+  if (b.isValid()) state.map.fitBounds(b, { padding: [40, 40], maxZoom: 17 });
+}
+
+function zoomToFeature(feature) {
+  const tmp = L.geoJSON(feature);
+  const b = tmp.getBounds();
+  if (b.isValid()) state.map.fitBounds(b, { padding: [50, 50], maxZoom: 17 });
+}
+
+function setupAttrDockResizer() {
+  const resizer = document.getElementById('attr-resizer');
+  const dock = document.getElementById('attr-dock');
+  let startY = 0, startH = 0;
+
+  resizer.addEventListener('mousedown', e => {
+    startY = e.clientY;
+    startH = dock.offsetHeight;
+    const onMove = ev => {
+      const nextH = Math.max(150, Math.min(window.innerHeight * 0.72, startH + (startY - ev.clientY)));
+      dock.style.height = nextH + 'px';
+      state.map.invalidateSize();
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+}
+
+/* =========================================================================
+   8. LAYER STYLE MODAL
+   ========================================================================= */
+function openStyleModal() {
+  const layer = getActiveLayer();
+  if (!layer) return showToast('スタイルを変更するレイヤを選択してください', 'info');
+  document.getElementById('style-fill-color').value = layer.style.fillColor;
+  document.getElementById('style-stroke-color').value = layer.style.strokeColor;
+  document.getElementById('style-fill-opacity').value = layer.style.fillOpacity;
+  document.getElementById('style-opacity-val').textContent = layer.style.fillOpacity;
+  document.getElementById('style-weight').value = layer.style.weight;
+  document.getElementById('style-radius').value = layer.style.radius;
+
+  const sel = document.getElementById('style-label-field');
+  const fields = getLayerFields(layer);
+  sel.innerHTML = `<option value="">(ラベルなし)</option>` +
+    fields.map(f => `<option value="${escapeAttr(f)}" ${f === layer.style.labelField ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('');
+  openModal('modal-style');
+}
+
+function applyLayerStyle() {
+  const layer = getActiveLayer();
+  if (!layer) return;
+  layer.style.fillColor = document.getElementById('style-fill-color').value;
+  layer.style.strokeColor = document.getElementById('style-stroke-color').value;
+  layer.style.fillOpacity = parseFloat(document.getElementById('style-fill-opacity').value);
+  layer.style.weight = parseFloat(document.getElementById('style-weight').value) || 2;
+  layer.style.radius = parseFloat(document.getElementById('style-radius').value) || 6;
+  layer.style.labelField = document.getElementById('style-label-field').value;
+
+  rebuildLeafletLayer(layer);
+  syncLayerZOrder();
+  renderLayerList();
+  closeModal('modal-style');
+  showToast('スタイルを更新しました', 'success');
+}
+
+/* =========================================================================
+   9. FORMAT CONVERSION & EXPORT (GeoJSON / KML / KMZ / Shapefile / CSV)
+   ========================================================================= */
+function openExportModal() {
+  if (!state.layers.length) return showToast('エクスポートするレイヤがありません', 'info');
+  const sel = document.getElementById('export-layer-select');
+  sel.innerHTML = state.layers.map(l =>
+    `<option value="${l.id}" ${l.id === state.activeLayerId ? 'selected' : ''}>${escapeHtml(l.name)} (${l.geojson.features.length}件)</option>`
+  ).join('');
+  sel.onchange = syncExportModalFields;
+  syncExportModalFields();
+  onExportFormatChange();
+  openModal('modal-export');
+}
+
+function syncExportModalFields() {
+  const id = document.getElementById('export-layer-select').value;
+  const layer = state.layers.find(l => l.id === id);
+  if (!layer) return;
+  document.getElementById('export-filename').value = layer.name;
+  const kmlNameSel = document.getElementById('export-kml-name-field');
+  const fields = getLayerFields(layer);
+  kmlNameSel.innerHTML = `<option value="">(自動: name または FID)</option>` +
+    fields.map(f => `<option value="${escapeAttr(f)}" ${f.toLowerCase() === 'name' ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('');
+}
+
+function onExportFormatChange() {
+  const fmt = document.getElementById('export-format-select').value;
+  document.getElementById('export-kml-name-row').style.display = (fmt === 'kml' || fmt === 'kmz') ? 'flex' : 'none';
+  const note = document.getElementById('export-format-note');
+  if (fmt === 'shp') {
+    note.textContent = '標準準拠の .shp / .shx / .dbf / .prj (WGS 84) / .cpg (UTF-8) を生成し ZIP にまとめます。複数ジオメトリ種別が混在する場合は種別ごとに自動分割されます。';
+  } else if (fmt === 'kml' || fmt === 'kmz') {
+    note.textContent = 'すべての属性フィールドを ExtendedData として保持し、Google Earth や QGIS で開ける KML 2.2 形式で出力します。';
+  } else if (fmt === 'csv') {
+    note.textContent = 'Excel で文字化けしない UTF-8 (BOM付き) CSV として出力します。ジオメトリは WKT 列 (および Point の場合は経度・緯度列) として含まれます。';
+  } else {
+    note.textContent = '標準 RFC 7946 GeoJSON (UTF-8 / WGS 84) として出力します。';
+  }
+}
+
+async function executeExport() {
+  const id = document.getElementById('export-layer-select').value;
+  const layer = state.layers.find(l => l.id === id);
+  if (!layer) return;
+
+  const fmt = document.getElementById('export-format-select').value;
+  const filename = (document.getElementById('export-filename').value.trim() || layer.name).replace(/[\\/:*?"<>|]/g, '_');
+  const selectedOnly = document.getElementById('export-selected-only').checked;
+
+  let features = layer.geojson.features;
+  if (selectedOnly) {
+    features = features.filter(f => layer.selectedIds.has(f._fid));
+    if (!features.length) return showToast('選択中の地物がありません', 'error');
+  }
+
+  // Strip internal _fid for clean output
+  const cleanFC = {
+    type: 'FeatureCollection',
+    features: features.map(f => ({
+      type: 'Feature',
+      geometry: f.geometry,
+      properties: { ...f.properties }
+    }))
+  };
+
+  try {
+    if (fmt === 'geojson') {
+      const blob = new Blob([JSON.stringify(cleanFC, null, 2)], { type: 'application/geo+json;charset=utf-8' });
+      downloadBlob(blob, `${filename}.geojson`);
+    } else if (fmt === 'kml') {
+      const nameField = document.getElementById('export-kml-name-field').value;
+      const kmlStr = geojsonToKML(cleanFC, filename, nameField);
+      const blob = new Blob([kmlStr], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
+      downloadBlob(blob, `${filename}.kml`);
+    } else if (fmt === 'kmz') {
+      const nameField = document.getElementById('export-kml-name-field').value;
+      const kmlStr = geojsonToKML(cleanFC, filename, nameField);
+      const zip = new JSZip();
+      zip.file('doc.kml', kmlStr);
+      const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+      downloadBlob(blob, `${filename}.kmz`);
+    } else if (fmt === 'shp') {
+      const blob = await geojsonToShapefileZip(cleanFC, filename);
+      downloadBlob(blob, `${filename}.zip`);
+    } else if (fmt === 'csv') {
+      const csvStr = geojsonToCSV(cleanFC);
+      const blob = new Blob(['\uFEFF' + csvStr], { type: 'text/csv;charset=utf-8' });
+      downloadBlob(blob, `${filename}.csv`);
+    }
+    closeModal('modal-export');
+    showToast(`${filename} を ${fmt.toUpperCase()} 形式で出力しました`, 'success');
+  } catch (err) {
+    console.error(err);
+    showToast(`変換エラー: ${err.message}`, 'error');
+  }
+}
+
+/* --- GeoJSON -> KML 2.2 --- */
+function geojsonToKML(fc, docName, nameField) {
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const fmtCoords = coords => coords.map(c => c.length >= 3 ? `${c[0]},${c[1]},${c[2]}` : `${c[0]},${c[1]},0`).join(' ');
+
+  function geomToKml(g) {
+    if (!g) return '';
+    if (g.type === 'Point') {
+      return `<Point><coordinates>${fmtCoords([g.coordinates])}</coordinates></Point>`;
+    }
+    if (g.type === 'MultiPoint') {
+      return `<MultiGeometry>${g.coordinates.map(c => `<Point><coordinates>${fmtCoords([c])}</coordinates></Point>`).join('')}</MultiGeometry>`;
+    }
+    if (g.type === 'LineString') {
+      return `<LineString><coordinates>${fmtCoords(g.coordinates)}</coordinates></LineString>`;
+    }
+    if (g.type === 'MultiLineString') {
+      return `<MultiGeometry>${g.coordinates.map(line => `<LineString><coordinates>${fmtCoords(line)}</coordinates></LineString>`).join('')}</MultiGeometry>`;
+    }
+    if (g.type === 'Polygon') {
+      return polygonToKml(g.coordinates);
+    }
+    if (g.type === 'MultiPolygon') {
+      return `<MultiGeometry>${g.coordinates.map(poly => polygonToKml(poly)).join('')}</MultiGeometry>`;
+    }
+    return '';
+  }
+
+  function polygonToKml(rings) {
+    if (!rings || !rings.length) return '';
+    let out = `<Polygon><outerBoundaryIs><LinearRing><coordinates>${fmtCoords(rings[0])}</coordinates></LinearRing></outerBoundaryIs>`;
+    for (let i = 1; i < rings.length; i++) {
+      out += `<innerBoundaryIs><LinearRing><coordinates>${fmtCoords(rings[i])}</coordinates></LinearRing></innerBoundaryIs>`;
+    }
+    return out + '</Polygon>';
+  }
+
+  const placemarks = fc.features.map((f, idx) => {
+    const props = f.properties || {};
+    const pmName = (nameField && props[nameField] != null) ? props[nameField] : (props.name ?? `Feature ${idx + 1}`);
+    const desc = props.description != null ? `<description>${esc(props.description)}</description>` : '';
+    const extItems = Object.entries(props).map(([k, v]) =>
+      `      <Data name="${esc(k)}"><value>${esc(v)}</value></Data>`
+    ).join('\n');
+    const extBlock = extItems ? `\n    <ExtendedData>\n${extItems}\n    </ExtendedData>` : '';
+    return `  <Placemark>\n    <name>${esc(pmName)}</name>${desc ? '\n    ' + desc : ''}${extBlock}\n    ${geomToKml(f.geometry)}\n  </Placemark>`;
+  }).join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document>\n  <name>${esc(docName)}</name>\n${placemarks}\n</Document>\n</kml>\n`;
+}
+
+/* --- GeoJSON -> CSV (with WKT & lon/lat for points) --- */
+function geojsonToCSV(fc) {
+  const keys = new Set();
+  let hasPoint = false;
+  fc.features.forEach(f => {
+    Object.keys(f.properties || {}).forEach(k => keys.add(k));
+    if (f.geometry && f.geometry.type === 'Point') hasPoint = true;
+  });
+  const fields = Array.from(keys);
+  const csvEsc = v => {
+    const s = String(v ?? '');
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const header = [...fields, ...(hasPoint ? ['longitude', 'latitude'] : []), 'WKT'];
+  const lines = [header.map(csvEsc).join(',')];
+
+  fc.features.forEach(f => {
+    const row = fields.map(k => csvEsc(f.properties?.[k] ?? ''));
+    if (hasPoint) {
+      if (f.geometry && f.geometry.type === 'Point') {
+        row.push(f.geometry.coordinates[0], f.geometry.coordinates[1]);
+      } else {
+        row.push('', '');
+      }
+    }
+    row.push(csvEsc(geomToWKT(f.geometry)));
+    lines.push(row.join(','));
+  });
+  return lines.join('\r\n');
+}
+
+function geomToWKT(g) {
+  if (!g) return '';
+  const pt = c => `${c[0]} ${c[1]}`;
+  const ring = r => `(${r.map(pt).join(', ')})`;
+  if (g.type === 'Point') return `POINT (${pt(g.coordinates)})`;
+  if (g.type === 'MultiPoint') return `MULTIPOINT (${g.coordinates.map(c => `(${pt(c)})`).join(', ')})`;
+  if (g.type === 'LineString') return `LINESTRING ${ring(g.coordinates)}`;
+  if (g.type === 'MultiLineString') return `MULTILINESTRING (${g.coordinates.map(ring).join(', ')})`;
+  if (g.type === 'Polygon') return `POLYGON (${g.coordinates.map(ring).join(', ')})`;
+  if (g.type === 'MultiPolygon') return `MULTIPOLYGON (${g.coordinates.map(p => `(${p.map(ring).join(', ')})`).join(', ')})`;
+  return '';
+}
+
+/* --- GeoJSON -> Standard ESRI Shapefile (.shp, .shx, .dbf, .prj, .cpg) ZIP --- */
+const WGS84_PRJ = 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
+
+async function geojsonToShapefileZip(fc, baseName) {
+  const buckets = { points: [], lines: [], polygons: [] };
+
+  fc.features.forEach(f => {
+    if (!f.geometry) return;
+    const t = f.geometry.type;
+    if (t === 'Point') {
+      buckets.points.push(f);
+    } else if (t === 'MultiPoint') {
+      f.geometry.coordinates.forEach(c => {
+        buckets.points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: c }, properties: f.properties });
+      });
+    } else if (t === 'LineString' || t === 'MultiLineString') {
+      buckets.lines.push(f);
+    } else if (t === 'Polygon' || t === 'MultiPolygon') {
+      buckets.polygons.push(f);
+    }
+  });
+
+  const nonEmpty = Object.entries(buckets).filter(([, arr]) => arr.length > 0);
+  if (!nonEmpty.length) throw new Error('出力可能なジオメトリがありません');
+
+  const zip = new JSZip();
+  const multiType = nonEmpty.length > 1;
+
+  for (const [kind, feats] of nonEmpty) {
+    const name = multiType ? `${baseName}_${kind}` : baseName;
+    const shapeType = kind === 'points' ? 1 : (kind === 'lines' ? 3 : 5);
+    const { shpBuf, shxBuf } = writeShpAndShx(feats, shapeType);
+    const dbfBuf = writeDbfUtf8(feats);
+    zip.file(`${name}.shp`, shpBuf);
+    zip.file(`${name}.shx`, shxBuf);
+    zip.file(`${name}.dbf`, dbfBuf);
+    zip.file(`${name}.prj`, WGS84_PRJ);
+    zip.file(`${name}.cpg`, 'UTF-8');
+  }
+
+  return await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+}
+
+function ringSignedArea(ring) {
+  let area = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    area += (ring[i + 1][0] - ring[i][0]) * (ring[i + 1][1] + ring[i][1]);
+  }
+  return area; // > 0 means clockwise (CW) in lon/lat
+}
+
+function orientRing(ring, wantCW) {
+  const closed = closeRing(ring);
+  const isCW = ringSignedArea(closed) > 0;
+  return isCW === wantCW ? closed : closed.slice().reverse();
+}
+
+function writeShpAndShx(features, shapeType) {
+  const records = [];
+  let gXmin = Infinity, gYmin = Infinity, gXmax = -Infinity, gYmax = -Infinity;
+
+  const updateBBox = (x, y, box) => {
+    if (x < box[0]) box[0] = x;
+    if (y < box[1]) box[1] = y;
+    if (x > box[2]) box[2] = x;
+    if (y > box[3]) box[3] = y;
+  };
+
+  for (const f of features) {
+    const g = f.geometry;
+    if (shapeType === 1) {
+      // Point
+      const [x, y] = g.coordinates;
+      if (x < gXmin) gXmin = x; if (y < gYmin) gYmin = y;
+      if (x > gXmax) gXmax = x; if (y > gYmax) gYmax = y;
+      const buf = new ArrayBuffer(20);
+      const dv = new DataView(buf);
+      dv.setInt32(0, 1, true);
+      dv.setFloat64(4, x, true);
+      dv.setFloat64(12, y, true);
+      records.push(buf);
+    } else {
+      // PolyLine (3) or Polygon (5)
+      let partsCoords = [];
+      if (g.type === 'LineString') {
+        partsCoords = [g.coordinates];
+      } else if (g.type === 'MultiLineString') {
+        partsCoords = g.coordinates;
+      } else if (g.type === 'Polygon') {
+        partsCoords = g.coordinates.map((ring, idx) => orientRing(ring, idx === 0));
+      } else if (g.type === 'MultiPolygon') {
+        g.coordinates.forEach(poly => {
+          poly.forEach((ring, idx) => partsCoords.push(orientRing(ring, idx === 0)));
+        });
+      }
+
+      const partStarts = [];
+      const flatPts = [];
+      const box = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const part of partsCoords) {
+        partStarts.push(flatPts.length);
+        for (const c of part) {
+          flatPts.push(c);
+          updateBBox(c[0], c[1], box);
+        }
+      }
+      if (box[0] < gXmin) gXmin = box[0]; if (box[1] < gYmin) gYmin = box[1];
+      if (box[2] > gXmax) gXmax = box[2]; if (box[3] > gYmax) gYmax = box[3];
+
+      const numParts = partStarts.length;
+      const numPts = flatPts.length;
+      const contentLen = 44 + 4 * numParts + 16 * numPts;
+      const buf = new ArrayBuffer(contentLen);
+      const dv = new DataView(buf);
+      dv.setInt32(0, shapeType, true);
+      dv.setFloat64(4, box[0], true);
+      dv.setFloat64(12, box[1], true);
+      dv.setFloat64(20, box[2], true);
+      dv.setFloat64(28, box[3], true);
+      dv.setInt32(36, numParts, true);
+      dv.setInt32(40, numPts, true);
+      let off = 44;
+      for (let i = 0; i < numParts; i++) {
+        dv.setInt32(off, partStarts[i], true);
+        off += 4;
+      }
+      for (let i = 0; i < numPts; i++) {
+        dv.setFloat64(off, flatPts[i][0], true);
+        dv.setFloat64(off + 8, flatPts[i][1], true);
+        off += 16;
+      }
+      records.push(buf);
+    }
+  }
+
+  if (!isFinite(gXmin)) { gXmin = gYmin = gXmax = gYmax = 0; }
+
+  const shpTotalBytes = 100 + records.reduce((s, b) => s + 8 + b.byteLength, 0);
+  const shxTotalBytes = 100 + records.length * 8;
+  const shpBuf = new ArrayBuffer(shpTotalBytes);
+  const shxBuf = new ArrayBuffer(shxTotalBytes);
+  const shpView = new DataView(shpBuf);
+  const shxView = new DataView(shxBuf);
+  const shpU8 = new Uint8Array(shpBuf);
+
+  const writeHeader = (dv, byteLen) => {
+    dv.setInt32(0, 9994, false);
+    dv.setInt32(24, byteLen / 2, false);
+    dv.setInt32(28, 1000, true);
+    dv.setInt32(32, shapeType, true);
+    dv.setFloat64(36, gXmin, true);
+    dv.setFloat64(44, gYmin, true);
+    dv.setFloat64(52, gXmax, true);
+    dv.setFloat64(60, gYmax, true);
+  };
+  writeHeader(shpView, shpTotalBytes);
+  writeHeader(shxView, shxTotalBytes);
+
+  let shpOff = 100;
+  let shxOff = 100;
+  records.forEach((recBuf, i) => {
+    const contentWords = recBuf.byteLength / 2;
+    shxView.setInt32(shxOff, shpOff / 2, false);
+    shxView.setInt32(shxOff + 4, contentWords, false);
+    shxOff += 8;
+
+    shpView.setInt32(shpOff, i + 1, false);
+    shpView.setInt32(shpOff + 4, contentWords, false);
+    shpU8.set(new Uint8Array(recBuf), shpOff + 8);
+    shpOff += 8 + recBuf.byteLength;
+  });
+
+  return { shpBuf, shxBuf };
+}
+
+function writeDbfUtf8(features) {
+  const encoder = new TextEncoder();
+  const keySet = new Set();
+  features.forEach(f => Object.keys(f.properties || {}).forEach(k => keySet.add(k)));
+  let origKeys = Array.from(keySet);
+  if (origKeys.length === 0) origKeys = ['ID'];
+
+  // Prepare DBF field definitions (max 10 bytes field name, unique)
+  const usedNames = new Set();
+  const fields = origKeys.map((origKey, idx) => {
+    let dbfName = truncateUtf8Bytes(origKey, 10) || `F_${idx + 1}`;
+    let suffix = 1;
+    while (usedNames.has(dbfName)) {
+      const s = String(suffix++);
+      dbfName = truncateUtf8Bytes(origKey, 10 - s.length) + s;
+    }
+    usedNames.add(dbfName);
+
+    // Infer type and max byte length
+    let allNum = true, hasFloat = false, maxBytes = 1;
+    for (const f of features) {
+      const v = origKey === 'ID' && !Object.keys(f.properties || {}).length ? 1 : f.properties?.[origKey];
+      if (v === null || v === undefined || v === '') continue;
+      if (typeof v !== 'number') {
+        allNum = false;
+      } else if (!Number.isInteger(v)) {
+        hasFloat = true;
+      }
+      const bLen = encoder.encode(String(v)).length;
+      if (bLen > maxBytes) maxBytes = bLen;
+    }
+
+    if (allNum && features.some(f => typeof f.properties?.[origKey] === 'number')) {
+      return {
+        origKey,
+        dbfName,
+        type: 'N',
+        length: Math.min(18, Math.max(maxBytes + 2, hasFloat ? 14 : 10)),
+        decimals: hasFloat ? 4 : 0
+      };
+    }
+    return {
+      origKey,
+      dbfName,
+      type: 'C',
+      length: Math.min(254, Math.max(maxBytes, 10)),
+      decimals: 0
+    };
+  });
+
+  const numRecords = features.length;
+  const headerLen = 32 + fields.length * 32 + 1;
+  const recordLen = 1 + fields.reduce((s, f) => s + f.length, 0);
+  const totalBytes = headerLen + numRecords * recordLen + 1;
+
+  const buf = new ArrayBuffer(totalBytes);
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+
+  const now = new Date();
+  u8[0] = 0x03; // dBASE III
+  u8[1] = now.getFullYear() - 1900;
+  u8[2] = now.getMonth() + 1;
+  u8[3] = now.getDate();
+  dv.setUint32(4, numRecords, true);
+  dv.setUint16(8, headerLen, true);
+  dv.setUint16(10, recordLen, true);
+
+  // Field descriptors
+  let off = 32;
+  for (const f of fields) {
+    const nameBytes = encoder.encode(f.dbfName);
+    u8.set(nameBytes.subarray(0, 10), off);
+    u8[off + 11] = f.type.charCodeAt(0);
+    u8[off + 16] = f.length;
+    u8[off + 17] = f.decimals;
+    off += 32;
+  }
+  u8[off] = 0x0D; // Header terminator
+
+  // Records
+  let recOff = headerLen;
+  for (let i = 0; i < numRecords; i++) {
+    const props = features[i].properties || {};
+    u8[recOff] = 0x20; // Not deleted
+    let fOff = recOff + 1;
+    for (const f of fields) {
+      let val = props[f.origKey];
+      if (f.origKey === 'ID' && Object.keys(props).length === 0) val = i + 1;
+      u8.fill(0x20, fOff, fOff + f.length);
+      if (val !== null && val !== undefined && val !== '') {
+        if (f.type === 'N') {
+          const s = f.decimals > 0 ? Number(val).toFixed(f.decimals) : String(Math.round(Number(val)));
+          const b = encoder.encode(s).subarray(0, f.length);
+          u8.set(b, fOff + f.length - b.length); // Right-aligned
+        } else {
+          const b = encoder.encode(String(val)).subarray(0, f.length);
+          u8.set(b, fOff); // Left-aligned
+        }
+      }
+      fOff += f.length;
+    }
+    recOff += recordLen;
+  }
+  u8[totalBytes - 1] = 0x1A; // EOF
+  return buf;
+}
+
+function truncateUtf8Bytes(str, maxBytes) {
+  const enc = new TextEncoder();
+  let out = '';
+  let used = 0;
+  for (const ch of str) {
+    const len = enc.encode(ch).length;
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
+
+/* =========================================================================
+   10. SAMPLE DATA & UTILITIES
+   ========================================================================= */
+function loadSampleData() {
+  const samplePoints = {
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: { name: '東京駅', category: '主要駅', passengers: 380000, note: '丸の内駅舎' }, geometry: { type: 'Point', coordinates: [139.767125, 35.681236] } },
+      { type: 'Feature', properties: { name: '皇居東御苑', category: '公園・史跡', passengers: 0, note: '江戸城本丸跡' }, geometry: { type: 'Point', coordinates: [139.7568, 35.6875] } },
+      { type: 'Feature', properties: { name: '日比谷公園', category: '公園・史跡', passengers: 0, note: '日本初の洋式公園' }, geometry: { type: 'Point', coordinates: [139.7563, 35.6744] } }
+    ]
+  };
+  const samplePolygon = {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { name: '丸の内エリア', zone: '商業地域', area_ha: 120.5 },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[139.7605, 35.6765], [139.7662, 35.6765], [139.7662, 35.6845], [139.7605, 35.6845], [139.7605, 35.6765]]]
+        }
+      }
+    ]
+  };
+  addVectorLayer('サンプル_エリア', samplePolygon, 'GeoJSON');
+  addVectorLayer('サンプル_スポット', samplePoints, 'GeoJSON');
+  showToast('サンプルデータを読み込みました。属性編集や形式変換を試せます！', 'success');
+}
+
+function setupKeyboardShortcuts() {
+  window.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+    if (e.key === 'F6') { e.preventDefault(); toggleAttrDock(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); triggerFileOpen(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') { e.preventDefault(); openExportModal(); }
+    else if (e.key === 'Escape') {
+      document.querySelectorAll('.modal-backdrop.open').forEach(m => m.classList.remove('open'));
+      if (state.tool.startsWith('measure')) setTool('pan');
+    }
+  });
+}
+
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openHelpModal() { openModal('modal-help'); }
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function getExt(name) {
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : '';
+}
+
+function stripExt(name) {
+  const idx = name.lastIndexOf('.');
+  return idx >= 0 ? name.slice(0, idx) : name;
+}
+
+function coerceValue(newStr, oldVal) {
+  if (newStr === '') return '';
+  if (typeof oldVal === 'number' && !isNaN(Number(newStr))) return Number(newStr);
+  return newStr;
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeAttr(str) {
+  return escapeHtml(str).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function setStatus(msg) {
+  document.getElementById('status-msg').textContent = msg;
+}
+
+function showToast(msg, type = 'info') {
+  const container = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 3600);
+}
+
+window.addEventListener('DOMContentLoaded', initApp);
+</script>
+</body>
+</html>
